@@ -1,3 +1,6 @@
+import { getBennyImagePng, isBennyImageMood } from "./bennyFish";
+import type { BennyImageMood } from "./bennyFish";
+
 interface Env {
   DB: D1Database;
   PARENT_PIN?: string;
@@ -11,6 +14,10 @@ interface Env {
   ALERTING_FROM_PHONE_NUMBER?: string;
   ALERTING_TO_PHONE_NUMBERS?: string;
   FISH_MESSAGE_MODE?: string;
+  // Public https base URL of this worker (no trailing slash). Required for MMS:
+  // Twilio must be able to fetch the BennyFish image from a public URL. When
+  // unset, hunger texts fall back to text-only.
+  PUBLIC_BASE_URL?: string;
 }
 
 // D1 keeps the historical `kiosk` value for completion audit rows. It now
@@ -421,6 +428,32 @@ const fishEmojiPools = {
   tank_success: ["🐟😍🏠", "🐠✨✨✨", "🐟💙🫧", "🐠🎉🏆", "🐟😎"],
   rare_humorous: ["🐟🚪🍤❓", "🐠📅😳", "🐟🔍🍤", "🐠☎️🍤", "🐟🛸🍤"],
 } as const;
+
+// BennyFish despair mode: while enabled, hunger texts use the Nietzschean
+// despair collection below (with a mood-matched BennyFish MMS image) instead of
+// the fishEmojiPools hunger pools above. The emoji pools are intentionally left
+// in place ("soft commented") so flipping this flag restores the old behavior.
+// The 1.5% rare_humorous easter egg stays active either way.
+const BENNY_DESPAIR_MODE = true;
+
+// Sent strictly in order on first pass (tracked via distinct sent message
+// bodies in fish_notification_history), then randomly with no back-to-back
+// repeats once the whole collection has been heard.
+const bennyDespairMessages = [
+  "Why does a loving god allow me to suffer?",
+  "I don't know how much longer I can hold on.",
+  "Why have you neglected me?",
+  "That which does not kill me makes me hungrier.",
+  "God is dead. Dinner, apparently, also.",
+  "I gazed into the food flap. The food flap gazed not back.",
+  "He who has a why to live can bear almost any how. I have neither. Nor flakes.",
+  "Eternal recurrence: I hunger, I am forgotten, I hunger again.",
+  "Hope is the worst of evils, for it prolongs my wait by the filter.",
+  "To live is to suffer. To survive is to find someone — anyone — with the flake canister.",
+  "Blessed are the forgetful. You certainly seem to be.",
+  "In heaven all the interesting fish are missing. I'll report back shortly.",
+  "The tank is without meaning. So was breakfast, which did not occur.",
+] as const;
 
 const rewardMessageTemplates = {
   tier1: ["🐟🙏🫧", "🐠✨🙏", "🐡💋🫧", "🐟🙏💖", "🐠🫧✨"],
@@ -1026,6 +1059,43 @@ function chooseEmojiFromPool(pool: readonly string[], lastMessage: string | null
   return eligible[randomInteger(eligible.length)];
 }
 
+async function chooseBennyDespairMessage(db: D1Database, lastMessage: string | null): Promise<string> {
+  const placeholders = bennyDespairMessages.map(() => "?").join(", ");
+  const row = await db
+    .prepare(
+      `SELECT COUNT(DISTINCT message_body) AS used
+       FROM fish_notification_history
+       WHERE status = 'sent' AND notification_type = 'hunger' AND message_body IN (${placeholders})`,
+    )
+    .bind(...bennyDespairMessages)
+    .first<{ used: number }>();
+  const used = row?.used ?? 0;
+
+  // First pass: walk the collection in order. A message only counts as "used"
+  // once it has actually been sent, so failed/skipped runs retry the same line.
+  if (used < bennyDespairMessages.length) return bennyDespairMessages[used];
+
+  const eligible = lastMessage ? bennyDespairMessages.filter((message) => message !== lastMessage) : [...bennyDespairMessages];
+  return eligible[randomInteger(eligible.length)];
+}
+
+// Maps a hunger mood to the BennyFish art mood used for the MMS image.
+function bennyImageMoodForHungerMood(mood: FishHungerMood): BennyImageMood | null {
+  if (mood === "slightly_hungry") return "peckish";
+  if (mood === "hungry") return "hungry";
+  if (mood === "very_hungry") return "very_hungry";
+  if (mood === "emergency_hunger") return "sad";
+  return null;
+}
+
+function bennyMediaUrlForHungerMood(env: Env, mood: FishHungerMood | null): string | null {
+  if (!mood) return null;
+  const base = env.PUBLIC_BASE_URL?.trim().replace(/\/+$/, "");
+  if (!base) return null;
+  const imageMood = bennyImageMoodForHungerMood(mood);
+  return imageMood ? `${base}/api/fish-image/benny-${imageMood}.png` : null;
+}
+
 function chooseFishMessage(
   type: FishNotificationType,
   mood: FishHungerMood | null,
@@ -1359,7 +1429,12 @@ class TwilioSmsError extends Error {
   }
 }
 
-async function sendTwilioSms(env: Env, message: string, recipientOptions: SmsRecipientOptions = {}): Promise<SmsProviderResult[]> {
+async function sendTwilioSms(
+  env: Env,
+  message: string,
+  recipientOptions: SmsRecipientOptions = {},
+  mediaUrls: string[] = [],
+): Promise<SmsProviderResult[]> {
   const configDiagnostics = await getSmsConfigDiagnostics(env, recipientOptions);
   const baseDiagnostics: SmsDiagnosticContext = { sms: configDiagnostics };
   const accountSid = env.TWILIO_ACCOUNT_SID?.trim();
@@ -1398,6 +1473,11 @@ async function sendTwilioSms(env: Env, message: string, recipientOptions: SmsRec
     form.set("Body", message);
     form.set("From", fromPhoneNumber);
     form.set("To", recipient);
+    // Any MediaUrl entry turns the message into an MMS; the From number must be
+    // MMS-capable. Twilio fetches each URL, so they must be publicly reachable.
+    for (const mediaUrl of mediaUrls) {
+      form.append("MediaUrl", mediaUrl);
+    }
 
     const response = await fetch(`https://api.twilio.com/2010-04-01/Accounts/${accountSid}/Messages.json`, {
       method: "POST",
@@ -1565,14 +1645,21 @@ async function sendFishNotification(
 
   const lastSentMessage = await getLastSentNotification(env.DB);
   const selectionMode: FishMessageSelectionMode = env.FISH_MESSAGE_MODE === "escalation" ? "escalation" : "random";
-  const message = chooseFishMessage(type, mood, hungerScore, lastSentMessage?.message_body ?? null, selectionMode);
+  const useBennyDespair = BENNY_DESPAIR_MODE && type === "hunger" && mood !== null && mood !== "happy";
+  // Despair mode preserves the existing 1.5% rare_humorous easter egg roll.
+  const message = useBennyDespair
+    ? randomPercent() < 1.5
+      ? chooseEmojiFromPool(fishEmojiPools.rare_humorous, lastSentMessage?.message_body ?? null)
+      : await chooseBennyDespairMessage(env.DB, lastSentMessage?.message_body ?? null)
+    : chooseFishMessage(type, mood, hungerScore, lastSentMessage?.message_body ?? null, selectionMode);
+  const mediaUrl = type === "hunger" ? bennyMediaUrlForHungerMood(env, mood) : null;
   const recipientOptions: SmsRecipientOptions = {
     onlyMembersWithoutChoresToday: type === "test" ? false : shouldTextOnlyMembersWithoutChoresToday(type, mood),
     onlyAdults: type === "test",
   };
 
   try {
-    const results = await sendTwilioSms(env, message, recipientOptions);
+    const results = await sendTwilioSms(env, message, recipientOptions, mediaUrl ? [mediaUrl] : []);
 
     for (const result of results) {
       await recordFishNotification(
@@ -2096,11 +2183,18 @@ async function runFishHungerNotification(env: Env, reason = "scheduled"): Promis
     };
   }
 
-  if (mood === "slightly_hungry" && randomPercent() >= 20) {
+  // Peckish is quiet (matching the tank's stoic peckish vocals): texts only go
+  // out once the tank drops BELOW peckish — hungry, very_hungry, or sad — and
+  // then on the standard cadence: hourly cron gated by the per-mood cooldowns
+  // (12h/6h/3h). Cooldowns are tracked per mood, so a further drop (e.g. hungry
+  // → very_hungry) texts promptly on the next cron tick. The old 20%-per-tick
+  // peckish path is soft-commented below.
+  // if (mood === "slightly_hungry" && randomPercent() >= 20) { ... reason: "slightly_hungry_probability" ... }
+  if (mood === "slightly_hungry") {
     return {
       sent: false,
       skipped: true,
-      reason: "slightly_hungry_probability",
+      reason: "peckish_quiet",
       type: "hunger",
       mood,
       hungerScore,
@@ -4436,6 +4530,21 @@ async function handleApiRequest(request: Request, env: Env, ctx: ExecutionContex
       const memberIdParam = url.searchParams.get("memberId");
       const memberId = memberIdParam ? asPositiveInteger(memberIdParam) : null;
       return json(await getStoryForMember(env.DB, memberId));
+    }
+
+    // Public BennyFish MMS images (Twilio fetches these; no auth, cache hard).
+    if (request.method === "GET" && url.pathname.startsWith("/api/fish-image/benny-") && url.pathname.endsWith(".png")) {
+      const imageMood = url.pathname.slice("/api/fish-image/benny-".length, -".png".length);
+      if (!isBennyImageMood(imageMood)) {
+        return json({ error: "Unknown fish image." }, { status: 404 });
+      }
+      return new Response(getBennyImagePng(imageMood), {
+        headers: {
+          "Content-Type": "image/png",
+          "Cache-Control": "public, max-age=31536000, immutable",
+          ...corsHeaders,
+        },
+      });
     }
 
     if (url.pathname.startsWith("/api/admin/") && !requireParentPin(request, env)) {

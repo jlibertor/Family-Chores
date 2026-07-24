@@ -52,7 +52,9 @@ export const tankMoodBehaviors: Readonly<Record<TankMood, TankMoodBehavior>> = {
     vocalIntervalMinMs: 180_000,
     vocalIntervalMaxMs: 300_000,
     vocalVolume: 0.18,
-    vocalStyle: 'complaint',
+    // Peckish is "could eat", not "suffering" — no complaint vocals until the
+    // tank is actually hungry. Ambient bubbles still play.
+    vocalStyle: 'quiet',
     sparkleIntensity: 0,
     gloomIntensity: 0.12,
   },
