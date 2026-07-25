@@ -28,7 +28,7 @@ type FrequencyType = "daily" | "weekdays" | "weekends" | "weekly" | "monthly" | 
 type AssignmentMode = "household_anyone" | "assigned_individual" | "per_person";
 type AquariumMood = "happy" | "content" | "peckish" | "hungry" | "very_hungry" | "sad";
 type FishHungerMood = "happy" | "slightly_hungry" | "hungry" | "very_hungry" | "emergency_hunger";
-type FishNotificationType = "hunger" | "new_fish" | "fish_birthday" | "fish_growth" | "tank_success" | "test" | "fish_reward_thank_you";
+type FishNotificationType = "hunger" | "new_fish" | "fish_birthday" | "fish_growth" | "tank_success" | "test" | "fish_reward_thank_you" | "daily_mood";
 type FishMessageSelectionMode = "random" | "escalation";
 
 const corsHeaders = {
@@ -455,6 +455,30 @@ const bennyDespairMessages = [
   "The tank is without meaning. So was breakfast, which did not occur.",
 ] as const;
 
+// Daily evening mood check-in (2026-07-25, per Jeremy): Benny texts once every
+// evening no matter what the tank mood is. Above peckish (happy/content) uses
+// the happy pool, peckish uses the peckish pool, and below peckish reuses the
+// despair collection above. Same selection rules as despair: strictly in order
+// on the first pass, then random with no back-to-back repeats.
+const bennyHappyMessages = [
+  "I am happy",
+  "I love you",
+  "I love my family",
+  "Hey! What are you up to?",
+] as const;
+
+const bennyPeckishMessages = [
+  "Where are you?",
+  "You around?",
+  "What's up?",
+  "Kinda Hungry...",
+] as const;
+
+// Local hours (householdTimeZone) during which the scheduled daily mood
+// message may fire: the 8pm cron tick sends it, and the 9pm tick acts as a
+// retry if the 8pm attempt failed outright.
+const dailyMoodSendHour = { from: 20, until: 22 } as const;
+
 const rewardMessageTemplates = {
   tier1: ["🐟🙏🫧", "🐠✨🙏", "🐡💋🫧", "🐟🙏💖", "🐠🫧✨"],
   tier2: ["🐟🐠🙏✨🫧", "🐡🐟💋✨", "🐠💖🙏🫧", "🐟✨🐠✨🙏", "🐡🫧💖💋"],
@@ -806,6 +830,10 @@ type CurrentModeNotificationResult = FishNotificationResult & {
   aquariumMood: AquariumMood;
 };
 
+type DailyMoodNotificationResult = FishNotificationResult & {
+  aquariumMood: AquariumMood | null;
+};
+
 type ScheduledHungerNotificationResult = FishNotificationResult & {
   aquariumMood: AquariumMood;
   calculation: HungerCalculation;
@@ -1099,24 +1127,42 @@ function chooseEmojiFromPool(pool: readonly string[], lastMessage: string | null
   return eligible[randomInteger(eligible.length)];
 }
 
-async function chooseBennyDespairMessage(db: D1Database, lastMessage: string | null): Promise<string> {
-  const placeholders = bennyDespairMessages.map(() => "?").join(", ");
+// Shared first-pass-in-order / then-random-no-repeat selection for the Benny
+// message pools. Usage is tracked across BOTH hunger texts and daily mood
+// texts so a despair line the tank already texted this week does not repeat
+// while unheard lines remain.
+async function chooseBennyPoolMessage(
+  db: D1Database,
+  pool: readonly string[],
+  lastMessage: string | null,
+): Promise<string> {
+  const placeholders = pool.map(() => "?").join(", ");
   const row = await db
     .prepare(
       `SELECT COUNT(DISTINCT message_body) AS used
        FROM fish_notification_history
-       WHERE status = 'sent' AND notification_type = 'hunger' AND message_body IN (${placeholders})`,
+       WHERE status = 'sent' AND notification_type IN ('hunger', 'daily_mood') AND message_body IN (${placeholders})`,
     )
-    .bind(...bennyDespairMessages)
+    .bind(...pool)
     .first<{ used: number }>();
   const used = row?.used ?? 0;
 
   // First pass: walk the collection in order. A message only counts as "used"
   // once it has actually been sent, so failed/skipped runs retry the same line.
-  if (used < bennyDespairMessages.length) return bennyDespairMessages[used];
+  if (used < pool.length) return pool[used];
 
-  const eligible = lastMessage ? bennyDespairMessages.filter((message) => message !== lastMessage) : [...bennyDespairMessages];
+  const eligible = lastMessage && pool.length > 1 ? pool.filter((message) => message !== lastMessage) : [...pool];
   return eligible[randomInteger(eligible.length)];
+}
+
+async function chooseBennyDespairMessage(db: D1Database, lastMessage: string | null): Promise<string> {
+  return chooseBennyPoolMessage(db, bennyDespairMessages, lastMessage);
+}
+
+function bennyPoolForAquariumMood(mood: AquariumMood): readonly string[] {
+  if (mood === "happy" || mood === "content") return bennyHappyMessages;
+  if (mood === "peckish") return bennyPeckishMessages;
+  return bennyDespairMessages;
 }
 
 // Maps a hunger mood to the BennyFish art mood used for the MMS image.
@@ -1134,6 +1180,22 @@ function bennyMediaUrlForHungerMood(env: Env, mood: FishHungerMood | null): stri
   if (!base) return null;
   const imageMood = bennyImageMoodForHungerMood(mood);
   return imageMood ? `${base}/api/fish-image/benny-${imageMood}.png` : null;
+}
+
+// Maps a tank mood to the BennyFish art mood for the daily mood MMS. Content
+// shares the happy art (same message pool, same cheerful face).
+function bennyImageMoodForAquariumMood(mood: AquariumMood): BennyImageMood {
+  if (mood === "happy" || mood === "content") return "happy";
+  if (mood === "peckish") return "peckish";
+  if (mood === "hungry") return "hungry";
+  if (mood === "very_hungry") return "very_hungry";
+  return "sad";
+}
+
+function bennyMediaUrlForAquariumMood(env: Env, mood: AquariumMood): string | null {
+  const base = env.PUBLIC_BASE_URL?.trim().replace(/\/+$/, "");
+  if (!base) return null;
+  return `${base}/api/fish-image/benny-${bennyImageMoodForAquariumMood(mood)}.png`;
 }
 
 function chooseFishMessage(
@@ -2248,6 +2310,155 @@ async function runFishHungerNotification(env: Env, reason = "scheduled"): Promis
   const result = await sendFishNotification(env, "hunger", reason, hungerScore, mood);
   const individualAccountability = await runIndividualHungerAccountabilityNotifications(env, notificationCalculation);
   return { ...result, aquariumMood, calculation: notificationCalculation, individualAccountability };
+}
+
+// Daily evening check-in from Benny: exactly one text per household day, keyed
+// to the CURRENT tank mood — cheerful when the tank is happy/content, casual
+// when peckish, and a despair line (with the matching sad art) below that.
+// Unlike hunger texts this goes to EVERYONE opted in, chores done or not:
+// the whole point is that good days finally produce a message too.
+async function runDailyBennyMoodMessage(env: Env, reason = "scheduled"): Promise<DailyMoodNotificationResult> {
+  const manual = reason !== "scheduled";
+  const localHour = Math.floor(timeOfDayMinutes(localTimeOfDay()) / 60);
+
+  // Scheduled runs only fire inside the evening window (the 8pm cron tick;
+  // the 9pm tick is a retry if 8pm failed outright). Skip silently on the
+  // other hourly ticks so history is not flooded with skip rows.
+  if (!manual && (localHour < dailyMoodSendHour.from || localHour >= dailyMoodSendHour.until)) {
+    return {
+      sent: false,
+      skipped: true,
+      reason: "outside_daily_window",
+      type: "daily_mood",
+      mood: null,
+      hungerScore: 0,
+      message: null,
+      aquariumMood: null,
+    };
+  }
+
+  const calendar = getHouseholdCalendar();
+
+  // One scheduled send per household day. Manual test runs are recorded with
+  // their own reason and neither consume nor respect the daily slot, so an
+  // afternoon test does not silence that evening's real message.
+  if (!manual) {
+    const alreadySent = await env.DB
+      .prepare(
+        `SELECT id
+         FROM fish_notification_history
+         WHERE notification_type = 'daily_mood'
+          AND status = 'sent'
+          AND reason = 'scheduled'
+          AND chore_date = ?
+         LIMIT 1`,
+      )
+      .bind(calendar.todayDate)
+      .first<{ id: number }>();
+
+    if (alreadySent) {
+      return {
+        sent: false,
+        skipped: true,
+        reason: "already_sent_today",
+        type: "daily_mood",
+        mood: null,
+        hungerScore: 0,
+        message: null,
+        aquariumMood: null,
+      };
+    }
+  }
+
+  const state = await getAquariumState(env.DB);
+  const participation = await getTodayAquariumParticipation(env.DB, calendar);
+  const aquariumMood = getAquariumMood(state, participation);
+  const mood = fishHungerMoodForAquariumMood(aquariumMood);
+  const hungerScore = hungerScoreForAquariumMood(aquariumMood);
+  const lastSentMessage = await getLastSentNotification(env.DB);
+  const message = await chooseBennyPoolMessage(
+    env.DB,
+    bennyPoolForAquariumMood(aquariumMood),
+    lastSentMessage?.message_body ?? null,
+  );
+  const mediaUrl = bennyMediaUrlForAquariumMood(env, aquariumMood);
+  const recipientOptions: SmsRecipientOptions = {};
+  const recordOptions: FishNotificationRecordOptions = {
+    choreDate: calendar.todayDate,
+    completedChoresToday: participation.todayChildCount,
+    fishMoodAtSendTime: aquariumMood,
+  };
+
+  try {
+    const results = await sendTwilioSms(env, message, recipientOptions, mediaUrl ? [mediaUrl] : []);
+
+    for (const result of results) {
+      await recordFishNotification(
+        env.DB,
+        "daily_mood",
+        mood,
+        hungerScore,
+        message,
+        result.recipient,
+        result.providerMessageId,
+        "sent",
+        reason,
+        {
+          ...recordOptions,
+          providerStatus: result.providerStatus,
+          diagnosticContext: {
+            sms: await getSmsConfigDiagnostics(env, recipientOptions),
+            provider: {
+              recipient: result.recipient,
+              twilioStatus: result.providerStatus,
+            },
+          },
+        },
+      );
+    }
+
+    return { sent: true, skipped: false, reason, type: "daily_mood", mood, hungerScore, message, aquariumMood };
+  } catch (error) {
+    if (error instanceof SmsQuietHoursError) {
+      await recordFishNotification(env.DB, "daily_mood", mood, hungerScore, message, null, null, "skipped", "quiet_hours", {
+        ...recordOptions,
+        diagnosticContext: error.diagnostics,
+      });
+      return {
+        sent: false,
+        skipped: true,
+        reason: "quiet_hours",
+        type: "daily_mood",
+        mood,
+        hungerScore,
+        message,
+        aquariumMood,
+        diagnostics: error.diagnostics,
+      };
+    }
+
+    const failure = smsFailureDetails(error);
+    await recordFishNotification(env.DB, "daily_mood", mood, hungerScore, message, null, null, "failed", reason, {
+      ...recordOptions,
+      errorMessage: failure.errorMessage,
+      providerStatus: failure.providerStatus,
+      providerStatusCode: failure.providerStatusCode,
+      providerErrorCode: failure.providerErrorCode,
+      providerErrorMessage: failure.providerErrorMessage,
+      diagnosticContext: failure.diagnosticContext,
+    });
+    return {
+      sent: false,
+      skipped: false,
+      reason: "failed",
+      type: "daily_mood",
+      mood,
+      hungerScore,
+      message,
+      aquariumMood,
+      errorMessage: failure.errorMessage,
+    };
+  }
 }
 
 async function getTodayAquariumParticipation(db: D1Database, calendar: HouseholdCalendar): Promise<AquariumParticipation> {
@@ -4687,6 +4898,11 @@ async function handleApiRequest(request: Request, env: Env, ctx: ExecutionContex
       return json({ ok: true, result });
     }
 
+    if (request.method === "POST" && url.pathname === "/api/admin/fish-notifications/daily-mood/run") {
+      const result = await runDailyBennyMoodMessage(env, "manual_run");
+      return json({ ok: true, result });
+    }
+
     if (request.method === "POST" && url.pathname === "/api/admin/fish-notifications/test") {
       const result = await sendFishNotification(env, "test", "manual_test");
       return json({ ok: true, result });
@@ -4710,12 +4926,13 @@ export default {
       return json({ ok: false, error: "Internal server error." }, { status: 500 });
     }
   },
-  // Hourly cron: fish hunger + reward thank-you notifications.
+  // Hourly cron: fish hunger + reward thank-you + daily mood notifications.
   async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
     ctx.waitUntil(
       (async () => {
         await runFishHungerNotification(env);
         await runFishRewardThankYouNotifications(env);
+        await runDailyBennyMoodMessage(env);
       })().catch((error) => {
         console.error("Scheduled fish SMS failed", error);
       }),
