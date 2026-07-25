@@ -479,6 +479,26 @@ const aquariumMoodHours = {
   very_hungry: 44,
 } as const;
 
+// Zero-chore hunger also escalates through the *current* household day, so a
+// chore-less day gets visibly hungrier as it wears on instead of coasting on a
+// 20h grace window anchored to last night's final (often late-evening) chore.
+// Values are the local hour-of-day (householdTimeZone) at which the tank
+// reaches each mood when NO chores have been done today; before hungryFrom the
+// tank stays peckish so the fish are not miserable before anyone is up. Any
+// chore resets the tank to the count-based moods and this no longer applies.
+const aquariumDayHungerHour = {
+  hungryFrom: 13,
+  veryHungryFrom: 17,
+  sadFrom: 20,
+} as const;
+
+function moodFromDayProgress(hourOfDay: number): AquariumMood {
+  if (hourOfDay >= aquariumDayHungerHour.sadFrom) return "sad";
+  if (hourOfDay >= aquariumDayHungerHour.veryHungryFrom) return "very_hungry";
+  if (hourOfDay >= aquariumDayHungerHour.hungryFrom) return "hungry";
+  return "peckish";
+}
+
 const aquariumMoodRank: Record<AquariumMood, number> = {
   sad: 0,
   very_hungry: 1,
@@ -511,6 +531,13 @@ function hoursSinceAquariumFed(state: AquariumStateRow): number {
   return Math.max(0, (Date.now() - fedMs) / 3_600_000);
 }
 
+// Hours elapsed since local (household-timezone) midnight today, clamped 0-24.
+function hoursIntoHouseholdDay(now = new Date()): number {
+  const startMs = Date.parse(`${getHouseholdCalendar(now).todayStart.replace(" ", "T")}Z`);
+  if (Number.isNaN(startMs)) return 0;
+  return Math.min(24, Math.max(0, (now.getTime() - startMs) / 3_600_000));
+}
+
 function worseAquariumMood(a: AquariumMood, b: AquariumMood): AquariumMood {
   return aquariumMoodRank[a] <= aquariumMoodRank[b] ? a : b;
 }
@@ -530,12 +557,23 @@ function getBaseAquariumMood(state: AquariumStateRow, todayChildCount: number): 
   if (todayChildCount === 2) return "content";
   if (todayChildCount === 1) return "hungry";
 
-  // No chores yet today — decay from last feeding time.
+  // No chores yet today. Hunger is the WORSE of two signals:
+  //   1. how far into today we are with nothing done (escalates through the day), and
+  //   2. how long since the tank was actually fed (carries multi-day neglect).
+  // (1) fixes the old bug where one late-evening chore bought a ~20h peckish
+  // grace window that covered the whole next day; (2) keeps a tank that has not
+  // been fed for days honestly miserable even first thing in the morning.
   const hours = hoursSinceAquariumFed(state);
-  if (hours <= aquariumMoodHours.peckish) return "peckish";
-  if (hours <= aquariumMoodHours.hungry) return "hungry";
-  if (hours <= aquariumMoodHours.very_hungry) return "very_hungry";
-  return "sad";
+  const decayMood: AquariumMood =
+    hours <= aquariumMoodHours.peckish
+      ? "peckish"
+      : hours <= aquariumMoodHours.hungry
+        ? "hungry"
+        : hours <= aquariumMoodHours.very_hungry
+          ? "very_hungry"
+          : "sad";
+  const dayMood = moodFromDayProgress(hoursIntoHouseholdDay());
+  return worseAquariumMood(decayMood, dayMood);
 }
 
 // Fish happiness is driven by how many child chores were completed today.
@@ -623,6 +661,7 @@ function getAquariumMoodDebug(
         { count: 0, mood: "time_decay" },
       ],
       time_decay_hours: aquariumMoodHours,
+      day_hunger_hour: aquariumDayHungerHour,
       mood_rank: aquariumMoodRank,
       participation_cap_enabled: true,
     },
@@ -635,6 +674,7 @@ function getAquariumMoodDebug(
     },
     last_fed_at: state.last_fed_at,
     hours_since_fed: Math.round(hoursSinceAquariumFed(state)),
+    hours_into_day: Math.round(hoursIntoHouseholdDay()),
   };
 }
 
