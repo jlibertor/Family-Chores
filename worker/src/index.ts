@@ -1198,6 +1198,30 @@ function bennyMediaUrlForAquariumMood(env: Env, mood: AquariumMood): string | nu
   return `${base}/api/fish-image/benny-${bennyImageMoodForAquariumMood(mood)}.png`;
 }
 
+const isAquariumMoodValue = (value: unknown): value is AquariumMood =>
+  value === "happy" || value === "content" || value === "peckish" || value === "hungry" || value === "very_hungry" || value === "sad";
+
+const isFishHungerMoodValue = (value: unknown): value is FishHungerMood =>
+  value === "happy" || value === "slightly_hungry" || value === "hungry" || value === "very_hungry" || value === "emergency_hunger";
+
+// Which BennyFish face a recorded notification attached (or would have
+// attached) to its MMS. Hunger texts pick art from the hunger mood; daily mood
+// texts pick it from the tank mood recorded at send time. Other notification
+// types are text-only, so they get no art.
+function bennyImageMoodForHistoryRow(row: {
+  notification_type: string;
+  mood: string | null;
+  fish_mood_at_send_time: string | null;
+}): BennyImageMood | null {
+  if (row.notification_type === "daily_mood") {
+    return isAquariumMoodValue(row.fish_mood_at_send_time) ? bennyImageMoodForAquariumMood(row.fish_mood_at_send_time) : null;
+  }
+  if (row.notification_type === "hunger") {
+    return isFishHungerMoodValue(row.mood) ? bennyImageMoodForHungerMood(row.mood) : null;
+  }
+  return null;
+}
+
 function chooseFishMessage(
   type: FishNotificationType,
   mood: FishHungerMood | null,
@@ -2648,6 +2672,153 @@ async function sendCurrentAquariumModeNotification(env: Env): Promise<CurrentMod
       diagnostics: failure.diagnosticContext,
     };
   }
+}
+
+type FishNotificationLogRow = {
+  id: number;
+  notification_type: string;
+  mood: string | null;
+  hunger_score: number;
+  message_body: string | null;
+  recipient_phone_number: string | null;
+  provider_message_id: string | null;
+  status: string;
+  reason: string | null;
+  error_message: string | null;
+  created_at: string;
+  provider_status: string | null;
+  provider_status_code: number | null;
+  provider_error_code: string | null;
+  provider_error_message: string | null;
+  diagnostic_context: string | null;
+  recipient_member_id: number | null;
+  chore_date: string | null;
+  completed_chores_today: number | null;
+  fish_mood_at_send_time: string | null;
+  recipient_name: string | null;
+};
+
+// Only the last four digits reach the parent log; the full number stays in the
+// database. Enough to tell whose phone it was without printing it on screen.
+function maskPhoneNumber(value: string | null): string | null {
+  if (!value) return null;
+  const digits = value.replace(/\D/g, "");
+  if (digits.length < 4) return "····";
+  return `···${digits.slice(-4)}`;
+}
+
+function parseDiagnosticContext(value: string | null): unknown {
+  if (!value) return null;
+  try {
+    const parsed = JSON.parse(value) as { provider?: { recipient?: unknown } };
+    // The stored blob embeds the raw recipient number; mask it here too so the
+    // parent log never ships a full phone number to the browser.
+    if (parsed && typeof parsed === "object" && parsed.provider && typeof parsed.provider.recipient === "string") {
+      parsed.provider = { ...parsed.provider, recipient: maskPhoneNumber(parsed.provider.recipient) ?? undefined };
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+// Recent fish notification attempts for the parent log: what Benny said, which
+// face he wore, who it reached, and — when it did not — exactly why.
+async function listFishNotificationLog(db: D1Database, limit: number, offset: number) {
+  // Fetch one extra row to tell the client whether a "Load more" is worthwhile.
+  const [pageResult, statusCounts, lastSent] = await Promise.all([
+    db
+      .prepare(
+        `SELECT
+          h.id,
+          h.notification_type,
+          h.mood,
+          h.hunger_score,
+          h.message_body,
+          h.recipient_phone_number,
+          h.provider_message_id,
+          h.status,
+          h.reason,
+          h.error_message,
+          h.created_at,
+          h.provider_status,
+          h.provider_status_code,
+          h.provider_error_code,
+          h.provider_error_message,
+          h.diagnostic_context,
+          h.recipient_member_id,
+          h.chore_date,
+          h.completed_chores_today,
+          h.fish_mood_at_send_time,
+          ${publicMemberNameSql("m")} AS recipient_name
+         FROM fish_notification_history h
+         LEFT JOIN family_members m ON m.id = h.recipient_member_id
+         ORDER BY datetime(h.created_at) DESC, h.id DESC
+         LIMIT ? OFFSET ?`,
+      )
+      .bind(limit + 1, offset)
+      .all<FishNotificationLogRow>(),
+    db
+      .prepare(
+        `SELECT status, COUNT(*) AS count
+         FROM fish_notification_history
+         WHERE datetime(created_at) >= datetime('now', '-7 days')
+         GROUP BY status`,
+      )
+      .all<{ status: string; count: number }>(),
+    db
+      .prepare(
+        `SELECT created_at
+         FROM fish_notification_history
+         WHERE status = 'sent'
+         ORDER BY datetime(created_at) DESC, id DESC
+         LIMIT 1`,
+      )
+      .first<{ created_at: string }>(),
+  ]);
+
+  const rows = pageResult.results ?? [];
+  const hasMore = rows.length > limit;
+  const pageRows = hasMore ? rows.slice(0, limit) : rows;
+
+  const counts = { sent: 0, failed: 0, skipped: 0 };
+  for (const row of statusCounts.results ?? []) {
+    if (row.status === "sent" || row.status === "failed" || row.status === "skipped") {
+      counts[row.status] = row.count;
+    }
+  }
+
+  return {
+    ok: true,
+    hasMore,
+    summary: {
+      lastSentAt: lastSent?.created_at ?? null,
+      lastSevenDays: counts,
+    },
+    notifications: pageRows.map((row) => ({
+      id: row.id,
+      notification_type: row.notification_type,
+      status: row.status,
+      reason: row.reason,
+      created_at: row.created_at,
+      chore_date: row.chore_date,
+      message_body: row.message_body,
+      mood: row.mood,
+      fish_mood_at_send_time: row.fish_mood_at_send_time,
+      hunger_score: row.hunger_score,
+      completed_chores_today: row.completed_chores_today,
+      image_mood: bennyImageMoodForHistoryRow(row),
+      recipient_name: row.recipient_name,
+      recipient_phone_masked: maskPhoneNumber(row.recipient_phone_number),
+      provider_message_id: row.provider_message_id,
+      provider_status: row.provider_status,
+      provider_status_code: row.provider_status_code,
+      provider_error_code: row.provider_error_code,
+      provider_error_message: row.provider_error_message,
+      error_message: row.error_message,
+      diagnostics: parseDiagnosticContext(row.diagnostic_context),
+    })),
+  };
 }
 
 async function ensureAquarium(db: D1Database) {
@@ -4886,6 +5057,14 @@ async function handleApiRequest(request: Request, env: Env, ctx: ExecutionContex
         },
         hunger: calculation,
       });
+    }
+
+    if (request.method === "GET" && url.pathname === "/api/admin/fish-notifications/history") {
+      const requestedLimit = asPositiveInteger(url.searchParams.get("limit") ?? "") ?? 50;
+      const requestedOffset = Number(url.searchParams.get("offset") ?? "0");
+      const limit = Math.min(Math.max(requestedLimit, 1), 200);
+      const offset = Number.isFinite(requestedOffset) && requestedOffset > 0 ? Math.floor(requestedOffset) : 0;
+      return json(await listFishNotificationLog(env.DB, limit, offset));
     }
 
     if (request.method === "POST" && url.pathname === "/api/admin/fish-notifications/run") {

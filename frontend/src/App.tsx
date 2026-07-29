@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import './App.css'
 import { avatars, defaultAvatarId, getAvatar } from './avatars'
 import { getBugDefinition } from './bugs'
@@ -8,6 +8,7 @@ import {
   type AquariumHookCapture,
 } from './components/aquarium/AquariumView'
 import { ComicView } from './components/story/ComicView'
+import { BugPhysicsBox, type ActiveBugViewModel } from './components/bugs/BugPhysicsBox'
 
 type MemberType = 'adult' | 'child'
 type FrequencyType = 'daily' | 'weekdays' | 'weekends' | 'weekly' | 'monthly' | 'as_needed'
@@ -63,6 +64,63 @@ type Completion = {
   chore_name: string
   completed_at: string
   notes: string | null
+}
+
+type FishTextDiagnostics = {
+  sms?: {
+    smsEnabled?: boolean
+    testMode?: boolean
+    authMethod?: string
+    hasFromPhoneNumber?: boolean
+    recipientCount?: number
+    configuredFishTextRecipientCount?: number
+    quietHoursBlockedRecipientCount?: number
+    completedTodayBlockedRecipientCount?: number
+    recipientLocalTime?: string
+    recipientTimeZone?: string
+    missingSettings?: string[]
+  }
+  provider?: {
+    recipient?: string
+    httpStatus?: number
+    twilioStatus?: string | null
+    twilioCode?: string | null
+    twilioMoreInfo?: string | null
+  }
+}
+
+type FishTextLogEntry = {
+  id: number
+  notification_type: string
+  status: 'sent' | 'failed' | 'skipped'
+  reason: string | null
+  created_at: string
+  chore_date: string | null
+  message_body: string | null
+  mood: string | null
+  fish_mood_at_send_time: string | null
+  hunger_score: number
+  completed_chores_today: number | null
+  image_mood: string | null
+  recipient_name: string | null
+  recipient_phone_masked: string | null
+  provider_message_id: string | null
+  provider_status: string | null
+  provider_status_code: number | null
+  provider_error_code: string | null
+  provider_error_message: string | null
+  error_message: string | null
+  diagnostics: FishTextDiagnostics | null
+}
+
+type FishTextLogResponse = {
+  ok: boolean
+  hasMore: boolean
+  summary: {
+    lastSentAt: string | null
+    lastSevenDays: { sent: number; failed: number; skipped: number }
+  }
+  notifications: FishTextLogEntry[]
 }
 
 type EarnedBug = {
@@ -144,7 +202,7 @@ const defaultFishTextStopTime = '23:00'
 const defaultEggIncubationMinutes = 3 * 24 * 60
 const defaultAppSettings: AppSettings = { test_mode: 0 }
 
-const routes = ['/aquarium', '/record', '/parent'] as const
+const routes = ['/aquarium', '/record', '/story', '/bug-box', '/parent'] as const
 
 function currentTimestamp() {
   return Date.now()
@@ -350,6 +408,8 @@ function App() {
   const [loadState, setLoadState] = useState<LoadState>('idle')
   const [error, setError] = useState('')
   const [recordMemberId, setRecordMemberId] = useState<number | null>(null)
+  const [memberBugs, setMemberBugs] = useState<EarnedBug[]>([])
+  const [bugBoxMemberId, setBugBoxMemberId] = useState<number | null>(null)
   const [pendingChore, setPendingChore] = useState<Chore | null>(null)
   const [successMessage, setSuccessMessage] = useState('')
   const [successBugId, setSuccessBugId] = useState<string | null>(null)
@@ -366,10 +426,15 @@ function App() {
   const [completionNote, setCompletionNote] = useState('')
   const [, setIdleRemainingMs] = useState(idleRedirectMs)
   const [aquariumImmersive, setAquariumImmersive] = useState(false)
+  const [celebrationFeedToken, setCelebrationFeedToken] = useState<number | null>(null)
 
   const recordMember = useMemo(
     () => members.find((member) => member.id === recordMemberId) ?? null,
     [members, recordMemberId],
+  )
+  const bugBoxMember = useMemo(
+    () => members.find((member) => member.id === bugBoxMemberId) ?? null,
+    [members, bugBoxMemberId],
   )
   const recordDueChores = sortChoresForHousehold(recordChores.filter((chore) => chore.is_due === 1))
   const recordOtherChores = sortChoresForHousehold(recordChores.filter((chore) => chore.is_due !== 1))
@@ -382,6 +447,7 @@ function App() {
   function navigate(nextRoute: string) {
     resetIdleTimer()
     setAquariumImmersive(false)
+    setCelebrationFeedToken(null)
     if (routeRef.current === '/parent' && nextRoute !== '/parent') {
       setAdminUnlocked(false)
       setAdminPin('')
@@ -403,6 +469,8 @@ function App() {
   const pendingHookCaptureRef = useRef<AquariumHookCapture | null>(null)
   const recordMemberIdRef = useRef(recordMemberId)
   recordMemberIdRef.current = recordMemberId
+  const bugBoxMemberIdRef = useRef(bugBoxMemberId)
+  bugBoxMemberIdRef.current = bugBoxMemberId
 
   async function refreshHousehold(silent = false) {
     const seq = ++refreshSeqRef.current
@@ -438,6 +506,12 @@ function App() {
       } else if (currentRecordMemberId) {
         setRecordMemberId(null)
         setRecordChores([])
+      }
+
+      const currentBugBoxMemberId = bugBoxMemberIdRef.current
+      if (currentBugBoxMemberId && !activeMemberIds.has(currentBugBoxMemberId)) {
+        setBugBoxMemberId(null)
+        setMemberBugs([])
       }
 
       setLoadState('ready')
@@ -477,6 +551,20 @@ function App() {
   async function loadChoresForMember(memberId: number) {
     const data = await api<{ ok: boolean; chores: Chore[] }>(`/api/members/${memberId}/chores`)
     return data.chores
+  }
+
+  async function loadBugsForMember(memberId: number) {
+    const data = await api<{ ok: boolean; bugs: EarnedBug[] }>(`/api/members/${memberId}/bugs`)
+    return data.bugs
+  }
+
+  async function removeEarnedBug(earnedBugId: string) {
+    await api<{ ok: boolean; bug: EarnedBug }>(`/api/bugs/${earnedBugId}/remove`, {
+      method: 'POST',
+      body: JSON.stringify({ reason: 'overclicked' }),
+    })
+
+    setMemberBugs((current) => current.filter((bug) => String(bug.id) !== earnedBugId))
   }
 
   async function requestFishHookTake(cycleKey: string): Promise<AquariumHookCapture | null> {
@@ -579,6 +667,7 @@ function App() {
 
       markIdleActivity(lastActivityRef, setIdleRemainingMs)
       setAquariumImmersive(true)
+      setBugBoxMemberId(null)
       if (routeRef.current === '/aquarium') return
 
       setAdminUnlocked(false)
@@ -610,6 +699,24 @@ function App() {
         setError(currentError instanceof Error ? currentError.message : 'Could not load chores.'),
       )
   }, [recordMemberId])
+
+  // Refetch on every bug-box visit (not just member change) so bugs earned
+  // since the last visit show up without needing to re-pick the member.
+  useEffect(() => {
+    if (!bugBoxMemberId) {
+      setMemberBugs([])
+      return
+    }
+    if (route !== '/bug-box') {
+      return
+    }
+
+    void loadBugsForMember(bugBoxMemberId)
+      .then(setMemberBugs)
+      .catch((currentError) =>
+        setError(currentError instanceof Error ? currentError.message : 'Could not load Bug Box.'),
+      )
+  }, [route, bugBoxMemberId])
 
   async function submitCompletion(memberId: number, chore: Chore) {
     setError('')
@@ -650,6 +757,10 @@ function App() {
       setRecordChores(refreshedChores)
       setRecordMemberId(null)
       navigate('/aquarium')
+      // Saving a chore lands the kid in the full-screen tank with the
+      // celebration feeder waiting at the surface (navigate() resets both).
+      setAquariumImmersive(true)
+      setCelebrationFeedToken(Date.now())
       setSuccessMessage(finalMessage)
       setSuccessBugId(bug?.id ?? null)
     } catch (currentError) {
@@ -706,6 +817,11 @@ function App() {
       if (recordMemberId === member.id) {
         setRecordMemberId(null)
         setRecordChores([])
+      }
+
+      if (bugBoxMemberId === member.id) {
+        setBugBoxMemberId(null)
+        setMemberBugs([])
       }
 
       setMemberDraft(emptyMemberDraft)
@@ -841,6 +957,8 @@ function App() {
         <nav aria-label="Main navigation">
           <button type="button" onClick={() => navigate('/aquarium')}>Aquarium</button>
           <button type="button" onClick={() => navigate('/record')}>Record chore</button>
+          <button type="button" onClick={() => navigate('/story')}>Story</button>
+          <button type="button" onClick={() => navigate('/bug-box')}>Bug Box</button>
           <button type="button" onClick={() => navigate('/parent')}>Parent</button>
         </nav>
         <div className="header-status">
@@ -873,6 +991,8 @@ function App() {
           onHookTake={requestFishHookTake}
           onHookCaptureFinished={finishFishHookCapture}
           onRecord={() => navigate('/record')}
+          celebrationFeedToken={celebrationFeedToken}
+          onCelebrationFeedDone={() => setCelebrationFeedToken(null)}
           testMode={testMode}
         />
       )}
@@ -941,6 +1061,21 @@ function App() {
         </section>
       )}
 
+      {route === '/story' && (
+        <ComicView apiBaseUrl={apiBaseUrl} members={members} />
+      )}
+
+      {route === '/bug-box' && (
+        <BugBoxView
+          members={members}
+          selectedMember={bugBoxMember}
+          selectedMemberId={bugBoxMemberId}
+          bugs={memberBugs}
+          onSelectMember={setBugBoxMemberId}
+          onExplodeBug={removeEarnedBug}
+        />
+      )}
+
       {route === '/parent' && (
         <AdminView
           apiBaseUrl={apiBaseUrl}
@@ -973,6 +1108,329 @@ function App() {
       )}
 
     </main>
+  )
+}
+
+const fishTextPageSize = 50
+
+function fishTextTypeLabel(type: string) {
+  if (type === 'hunger') return 'Hunger'
+  if (type === 'daily_mood') return 'Daily mood'
+  if (type === 'fish_reward_thank_you') return 'Thank you'
+  if (type === 'tank_success') return 'Tank success'
+  if (type === 'new_fish') return 'New fish'
+  if (type === 'fish_birthday') return 'Birthday'
+  if (type === 'fish_growth') return 'Grew up'
+  if (type === 'test') return 'Test'
+  return type.replace(/_/g, ' ')
+}
+
+function fishTextMoodLabel(entry: FishTextLogEntry) {
+  const mood = entry.fish_mood_at_send_time ?? entry.mood
+  if (!mood) return null
+  return mood.replace(/_/g, ' ')
+}
+
+function prettifyReason(reason: string | null) {
+  if (!reason) return null
+  return reason.replace(/_/g, ' ')
+}
+
+function fishTextStamp(value: string) {
+  const date = new Date(`${value}Z`)
+  return new Intl.DateTimeFormat(undefined, {
+    month: 'short',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+  }).format(date)
+}
+
+function fishTextAgo(value: string) {
+  const elapsedMs = Date.now() - new Date(`${value}Z`).getTime()
+  if (elapsedMs < 0) return 'just now'
+
+  const minutes = Math.floor(elapsedMs / 60_000)
+  if (minutes < 1) return 'just now'
+  if (minutes < 60) return `${minutes}m ago`
+
+  const hours = Math.floor(minutes / 60)
+  if (hours < 24) return `${hours}h ago`
+
+  const days = Math.floor(hours / 24)
+  return `${days}d ago`
+}
+
+// Read-only log of every text Benny has attempted: what he said, which face he
+// wore, who it reached, and the exact provider error when it did not.
+function FishTextLogView({ apiBaseUrl, pin }: { apiBaseUrl: string; pin: string }) {
+  const [entries, setEntries] = useState<FishTextLogEntry[]>([])
+  const [summary, setSummary] = useState<FishTextLogResponse['summary'] | null>(null)
+  const [hasMore, setHasMore] = useState(false)
+  const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState('')
+  const [expandedId, setExpandedId] = useState<number | null>(null)
+
+  const loadPage = useCallback(
+    async (offset: number) => {
+      setLoading(true)
+      setLoadError('')
+      try {
+        const data = await api<FishTextLogResponse>(
+          `/api/admin/fish-notifications/history?limit=${fishTextPageSize}&offset=${offset}`,
+          { headers: { 'X-Parent-Pin': pin } },
+        )
+        setEntries((previous) => (offset === 0 ? data.notifications : [...previous, ...data.notifications]))
+        setSummary(data.summary)
+        setHasMore(data.hasMore)
+      } catch (error) {
+        setLoadError(error instanceof Error ? error.message : 'Could not load the text log.')
+      } finally {
+        setLoading(false)
+      }
+    },
+    [pin],
+  )
+
+  useEffect(() => {
+    void loadPage(0)
+  }, [loadPage])
+
+  return (
+    <section className="panel fish-log-panel">
+      <div className="fish-log-header">
+        <div>
+          <h2>Benny's texts</h2>
+          {summary && (
+            <p className="fish-log-summary">
+              {summary.lastSentAt
+                ? `Last delivered ${fishTextAgo(summary.lastSentAt)} (${fishTextStamp(summary.lastSentAt)}).`
+                : 'No text has ever been delivered.'}{' '}
+              <span className="fish-log-counts">
+                Past 7 days: <strong>{summary.lastSevenDays.sent}</strong> sent,{' '}
+                <strong>{summary.lastSevenDays.failed}</strong> failed, <strong>{summary.lastSevenDays.skipped}</strong>{' '}
+                skipped.
+              </span>
+            </p>
+          )}
+        </div>
+        <button type="button" className="secondary-action" onClick={() => void loadPage(0)} disabled={loading}>
+          {loading ? 'Loading…' : 'Refresh'}
+        </button>
+      </div>
+
+      {loadError && <p className="notice error">{loadError}</p>}
+
+      {!loadError && !loading && entries.length === 0 && <p>No texts have been attempted yet.</p>}
+
+      {entries.length > 0 && (
+        <ul className="fish-log-list">
+          {entries.map((entry) => {
+            const expanded = expandedId === entry.id
+            const mood = fishTextMoodLabel(entry)
+            return (
+              <li key={entry.id} className={`fish-log-row status-${entry.status}`}>
+                <button
+                  type="button"
+                  className="fish-log-row-button"
+                  aria-expanded={expanded}
+                  onClick={() => setExpandedId(expanded ? null : entry.id)}
+                >
+                  <span className="fish-log-face">
+                    {entry.image_mood ? (
+                      <img
+                        src={`${apiBaseUrl}/api/fish-image/benny-${entry.image_mood}.png`}
+                        alt={`Benny looking ${entry.image_mood.replace(/_/g, ' ')}`}
+                        loading="lazy"
+                      />
+                    ) : (
+                      <span className="fish-log-face-empty" aria-hidden="true">
+                        —
+                      </span>
+                    )}
+                  </span>
+                  <span className="fish-log-main">
+                    <span className="fish-log-meta">
+                      <span className={`fish-log-status status-${entry.status}`}>{entry.status}</span>
+                      <span className="fish-log-type">{fishTextTypeLabel(entry.notification_type)}</span>
+                      {mood && <span className="fish-log-mood">{mood}</span>}
+                      <span className="fish-log-time">{fishTextStamp(entry.created_at)}</span>
+                    </span>
+                    <span className="fish-log-message">
+                      {entry.message_body ?? <em>No message body recorded.</em>}
+                    </span>
+                    <span className="fish-log-recipient">
+                      {entry.status === 'sent'
+                        ? `to ${entry.recipient_name ?? 'unknown'}${
+                            entry.recipient_phone_masked ? ` (${entry.recipient_phone_masked})` : ''
+                          }`
+                        : (entry.error_message ?? prettifyReason(entry.reason) ?? 'Not delivered.')}
+                    </span>
+                  </span>
+                  <span className="fish-log-chevron" aria-hidden="true">
+                    {expanded ? '▾' : '▸'}
+                  </span>
+                </button>
+
+                {expanded && <FishTextLogDetails entry={entry} />}
+              </li>
+            )
+          })}
+        </ul>
+      )}
+
+      {hasMore && (
+        <button
+          type="button"
+          className="secondary-action"
+          onClick={() => void loadPage(entries.length)}
+          disabled={loading}
+        >
+          {loading ? 'Loading…' : 'Load older texts'}
+        </button>
+      )}
+    </section>
+  )
+}
+
+function FishTextLogDetails({ entry }: { entry: FishTextLogEntry }) {
+  const sms = entry.diagnostics?.sms
+  const provider = entry.diagnostics?.provider
+  const missing = sms?.missingSettings ?? []
+
+  const facts: Array<[string, string]> = []
+  if (entry.reason) facts.push(['Trigger', prettifyReason(entry.reason) ?? entry.reason])
+  if (entry.chore_date) facts.push(['Chore day', entry.chore_date])
+  if (entry.completed_chores_today !== null) facts.push(['Chores done that day', String(entry.completed_chores_today)])
+  if (entry.fish_mood_at_send_time) facts.push(['Tank mood', entry.fish_mood_at_send_time.replace(/_/g, ' ')])
+  if (entry.mood) facts.push(['Hunger mood', entry.mood.replace(/_/g, ' ')])
+  if (entry.hunger_score) facts.push(['Hunger score', String(entry.hunger_score)])
+  if (entry.image_mood) facts.push(['Benny art', entry.image_mood.replace(/_/g, ' ')])
+  if (entry.recipient_name) facts.push(['Recipient', entry.recipient_name])
+  if (entry.recipient_phone_masked) facts.push(['Number', entry.recipient_phone_masked])
+  if (entry.provider_message_id) facts.push(['Twilio message', entry.provider_message_id])
+  if (entry.provider_status) facts.push(['Twilio status', entry.provider_status])
+  if (entry.provider_status_code !== null) facts.push(['HTTP status', String(entry.provider_status_code)])
+  if (entry.provider_error_code) facts.push(['Twilio error', entry.provider_error_code])
+  if (sms?.authMethod) facts.push(['Auth method', sms.authMethod.replace(/_/g, ' ')])
+  if (sms?.testMode !== undefined) facts.push(['Test mode', sms.testMode ? 'on' : 'off'])
+  if (sms?.recipientCount !== undefined) facts.push(['Recipients matched', String(sms.recipientCount)])
+  if (sms?.quietHoursBlockedRecipientCount) {
+    facts.push(['Outside text window', String(sms.quietHoursBlockedRecipientCount)])
+  }
+  if (sms?.completedTodayBlockedRecipientCount) {
+    facts.push(['Skipped (chore done)', String(sms.completedTodayBlockedRecipientCount)])
+  }
+  if (sms?.recipientLocalTime) facts.push(['Household time', sms.recipientLocalTime])
+
+  return (
+    <div className="fish-log-details">
+      {entry.message_body && <p className="fish-log-details-message">“{entry.message_body}”</p>}
+
+      {entry.error_message && <p className="fish-log-details-error">{entry.error_message}</p>}
+      {entry.provider_error_message && <p className="fish-log-details-error">Twilio: {entry.provider_error_message}</p>}
+      {provider?.twilioMoreInfo && (
+        <p className="fish-log-details-error">
+          More info: <span>{provider.twilioMoreInfo}</span>
+        </p>
+      )}
+      {missing.length > 0 && (
+        <p className="fish-log-details-error">Missing configuration: {missing.join(', ')}</p>
+      )}
+
+      <dl className="fish-log-facts">
+        {facts.map(([label, value]) => (
+          <div key={label}>
+            <dt>{label}</dt>
+            <dd>{value}</dd>
+          </div>
+        ))}
+      </dl>
+    </div>
+  )
+}
+
+function BugBoxView({
+  members,
+  selectedMember,
+  selectedMemberId,
+  bugs,
+  onSelectMember,
+  onExplodeBug,
+}: {
+  members: Member[]
+  selectedMember: Member | null
+  selectedMemberId: number | null
+  bugs: EarnedBug[]
+  onSelectMember: (memberId: number | null) => void
+  onExplodeBug: (earnedBugId: string) => Promise<void> | void
+}) {
+  const visibleBugs = useMemo(() => bugs.slice(0, 30), [bugs])
+  const memberName = selectedMember ? displayFamilyMemberPublic(selectedMember) : null
+  const bugViewModels: ActiveBugViewModel[] = useMemo(
+    () =>
+      visibleBugs.map((bug) => {
+        const definition = getBugDefinition(bug.bug_id)
+        return {
+          earnedBugId: String(bug.id),
+          bugId: bug.bug_id,
+          displayName: definition.displayName,
+          file: definition.file,
+          earnedAt: bug.earned_at,
+          expiresAt: bug.expires_at,
+        }
+      }),
+    [visibleBugs],
+  )
+
+  return (
+    <section className="screen bug-box-screen">
+      <div className="screen-heading">
+        <h1>{memberName ? `${memberName}’s Bug Box` : 'Whose Bug Box?'}</h1>
+      </div>
+
+      {!selectedMemberId && (
+        <div className="button-grid">
+          {members.filter((member) => member.active === 1).map((member) => (
+            <button key={member.id} type="button" className="member-choice" onClick={() => onSelectMember(member.id)}>
+              <AvatarIcon avatarId={member.avatar_id} name={displayFamilyMemberPublic(member)} size="medium" />
+              <span>{displayFamilyMemberPublic(member)}</span>
+            </button>
+          ))}
+        </div>
+      )}
+
+      {selectedMemberId && (
+        <>
+          {bugs.length > 30 && <p className="empty-state">Showing newest 30 bugs in physics mode.</p>}
+
+          <BugPhysicsBox bugs={bugViewModels} onExplodeBug={onExplodeBug} />
+
+          <div className="bug-box-toolbar">
+            <div className="bug-box-details">
+              <p className="empty-state">Bugs stay for 3 days after each chore.</p>
+              <strong>{bugs.length} bug{bugs.length === 1 ? '' : 's'} hanging out</strong>
+            </div>
+            <button type="button" className="secondary-action compact-action" onClick={() => onSelectMember(null)}>
+              Back to bug boxes
+            </button>
+          </div>
+
+          {bugs.length > 0 && (
+            <div className="bug-summary-list" aria-label="Active bug list">
+              {visibleBugs.map((bug) => {
+                const definition = getBugDefinition(bug.bug_id)
+                return (
+                  <span key={bug.id}>
+                    {definition.displayName} · {bugTimeLeft(bug.expires_at)}
+                  </span>
+                )
+              })}
+            </div>
+          )}
+        </>
+      )}
+    </section>
   )
 }
 
@@ -1285,7 +1743,7 @@ function AdminView({
   onTestModeChange: (enabled: boolean) => void
   onExport: () => void
 }) {
-  const [section, setSection] = useState<'menu' | 'reports' | 'members' | 'chores' | 'notes' | 'aquarium' | 'settings' | 'backup' | 'stories'>('menu')
+  const [section, setSection] = useState<'menu' | 'reports' | 'members' | 'chores' | 'notes' | 'aquarium' | 'texts' | 'settings' | 'backup' | 'stories'>('menu')
   const activeMembers = members.filter((member) => member.active === 1)
 
   function updateChoreAssignmentMode(assignment_mode: AssignmentMode) {
@@ -1371,6 +1829,10 @@ function AdminView({
             <strong>Aquarium</strong>
             <span>Tune food, eggs, milestones, and growth timing.</span>
           </button>
+          <button type="button" onClick={() => setSection('texts')}>
+            <strong>Benny's texts</strong>
+            <span>See every text Benny sent, and why any failed.</span>
+          </button>
           <button type="button" onClick={() => setSection('settings')}>
             <strong>Settings</strong>
             <span>Turn test mode on or off.</span>
@@ -1393,6 +1855,8 @@ function AdminView({
       {section === 'reports' && (
         <HistoryView history={history} members={members} chores={chores} />
       )}
+
+      {section === 'texts' && <FishTextLogView apiBaseUrl={apiBaseUrl} pin={pin} />}
 
       {section === 'members' && (
         <>
@@ -2028,12 +2492,13 @@ function frequencyLabel(frequency: FrequencyType) {
   return frequency[0].toUpperCase() + frequency.slice(1)
 }
 
-function setupSectionTitle(section: 'menu' | 'reports' | 'members' | 'chores' | 'notes' | 'aquarium' | 'settings' | 'backup' | 'stories') {
+function setupSectionTitle(section: 'menu' | 'reports' | 'members' | 'chores' | 'notes' | 'aquarium' | 'texts' | 'settings' | 'backup' | 'stories') {
   if (section === 'reports') return 'Chore reports'
   if (section === 'members') return 'Manage family members'
   if (section === 'chores') return 'Manage chores'
   if (section === 'notes') return 'Manage notes'
   if (section === 'aquarium') return 'Tune aquarium'
+  if (section === 'texts') return "Benny's texts"
   if (section === 'settings') return 'Settings'
   if (section === 'backup') return 'Backup'
   if (section === 'stories') return 'Preview stories'
@@ -2081,6 +2546,15 @@ function formatFishTextWindow(member: Member) {
   const startTime = member.fish_text_start_time ?? defaultFishTextStartTime
   const stopTime = member.fish_text_stop_time ?? defaultFishTextStopTime
   return `${startTime}-${stopTime}`
+}
+
+function bugTimeLeft(expiresAt: string) {
+  const remainingMs = new Date(`${expiresAt}Z`).getTime() - Date.now()
+  if (remainingMs <= 0) return 'expires today'
+
+  const remainingDays = Math.ceil(remainingMs / 86_400_000)
+  if (remainingDays <= 1) return 'expires tomorrow'
+  return `${remainingDays} days left`
 }
 
 function relativeDate(value: string) {

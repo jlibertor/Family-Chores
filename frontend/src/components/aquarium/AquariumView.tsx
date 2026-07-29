@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from 'react'
 import {
   CreatureArt,
@@ -229,6 +229,19 @@ type TankPointerStart = {
   clientX: number
   clientY: number
   localY: number
+}
+
+// Post-chore celebration feeder: a fish-food canister that drops in after a
+// chore is saved. Each tap shakes out food and whips up a feeding frenzy;
+// after the last shake the empty canister floats away.
+const celebrationFeederTaps = 5
+const celebrationFeederIdleMs = 60_000
+
+type CelebrationFeeder = {
+  token: number
+  tapsLeft: number
+  shakeSeq: number
+  exiting: boolean
 }
 
 const tankBubbleAudioSources = [
@@ -481,6 +494,8 @@ export function AquariumView({
   onHookTake,
   onHookCaptureFinished,
   fishTextActiveUntil,
+  celebrationFeedToken,
+  onCelebrationFeedDone,
   testMode,
 }: {
   aquarium: AquariumData | null
@@ -491,12 +506,15 @@ export function AquariumView({
   onExitImmersive: () => void
   onHookTake: (cycleKey: string) => Promise<AquariumHookCapture | null>
   onHookCaptureFinished: (capture: AquariumHookCapture) => void
+  celebrationFeedToken: number | null
+  onCelebrationFeedDone: () => void
   testMode: boolean
 }) {
   const [leaderboardRange, setLeaderboardRange] = useState<AquariumLeaderboardRange>('today')
   const testFeedHandlerRef = useRef<() => void>(() => undefined)
   const testHookHandlerRef = useRef<() => void>(() => undefined)
   const testSurpriseHandlerRef = useRef<() => void>(() => undefined)
+  const testFeederHandlerRef = useRef<() => void>(() => undefined)
   const setTestFeedHandler = useCallback((handler: () => void) => {
     testFeedHandlerRef.current = handler
   }, [])
@@ -505,6 +523,9 @@ export function AquariumView({
   }, [])
   const setTestSurpriseHandler = useCallback((handler: () => void) => {
     testSurpriseHandlerRef.current = handler
+  }, [])
+  const setTestFeederHandler = useCallback((handler: () => void) => {
+    testFeederHandlerRef.current = handler
   }, [])
 
   useEffect(() => {
@@ -558,9 +579,12 @@ export function AquariumView({
           onExitImmersive={onExitImmersive}
           onHookTake={onHookTake}
           onHookCaptureFinished={onHookCaptureFinished}
+          celebrationFeedToken={celebrationFeedToken}
+          onCelebrationFeedDone={onCelebrationFeedDone}
           onTestFeedReady={setTestFeedHandler}
           onTestHookReady={setTestHookHandler}
           onTestSurpriseReady={setTestSurpriseHandler}
+          onTestFeederReady={setTestFeederHandler}
         />
         <div className="aquarium-mood-chip" aria-live="polite" aria-label={`Aquarium mood: ${moodLabels[tankMood]}`}>
           <span aria-hidden="true" />
@@ -587,6 +611,9 @@ export function AquariumView({
             </button>
             <button type="button" className="secondary-action" onClick={() => testSurpriseHandlerRef.current()}>
               Test tank surprise
+            </button>
+            <button type="button" className="secondary-action" onClick={() => testFeederHandlerRef.current()}>
+              Test food shaker
             </button>
           </div>
         )}
@@ -756,9 +783,12 @@ function AquariumScene({
   onExitImmersive,
   onHookTake,
   onHookCaptureFinished,
+  celebrationFeedToken,
+  onCelebrationFeedDone,
   onTestFeedReady,
   onTestHookReady,
   onTestSurpriseReady,
+  onTestFeederReady,
 }: {
   creatures: AquariumCreature[]
   eggs: AquariumEgg[]
@@ -769,9 +799,12 @@ function AquariumScene({
   onExitImmersive: () => void
   onHookTake: (cycleKey: string) => Promise<AquariumHookCapture | null>
   onHookCaptureFinished: (capture: AquariumHookCapture) => void
+  celebrationFeedToken: number | null
+  onCelebrationFeedDone: () => void
   onTestFeedReady: (handler: () => void) => void
   onTestHookReady: (handler: () => void) => void
   onTestSurpriseReady: (handler: () => void) => void
+  onTestFeederReady: (handler: () => void) => void
 }) {
   const tankRef = useRef<HTMLDivElement | null>(null)
   const phoneRef = useRef<HTMLDivElement | null>(null)
@@ -804,11 +837,14 @@ function AquariumScene({
   const [hearts, setHearts] = useState<FloatingHeart[]>([])
   const [feedNotice, setFeedNotice] = useState('')
   const [tankSurprise, setTankSurprise] = useState<TankSurprise | null>(null)
+  const [feeder, setFeeder] = useState<CelebrationFeeder | null>(null)
+  const onCelebrationFeedDoneRef = useRef(onCelebrationFeedDone)
 
   useEffect(() => {
     onHookTakeRef.current = onHookTake
     onHookCaptureFinishedRef.current = onHookCaptureFinished
-  }, [onHookCaptureFinished, onHookTake])
+    onCelebrationFeedDoneRef.current = onCelebrationFeedDone
+  }, [onCelebrationFeedDone, onHookCaptureFinished, onHookTake])
 
   useEffect(() => {
     sceneMountedRef.current = true
@@ -1026,6 +1062,93 @@ function AquariumScene({
     onTestFeedReady(() => startFeedingAnimation('Test feeding time!', Date.now()))
     return () => onTestFeedReady(() => undefined)
   }, [onTestFeedReady, startFeedingAnimation])
+
+  // A fresh chore completion drops the celebration feeder into the tank.
+  useEffect(() => {
+    if (!celebrationFeedToken) return
+    setFeeder({ token: celebrationFeedToken, tapsLeft: celebrationFeederTaps, shakeSeq: 0, exiting: false })
+  }, [celebrationFeedToken])
+
+  const retireFeeder = useCallback((token: number) => {
+    setFeeder((current) =>
+      current && current.token === token && !current.exiting ? { ...current, exiting: true } : current,
+    )
+    const removeTimeout = window.setTimeout(() => {
+      setFeeder((current) => (current && current.token === token ? null : current))
+      onCelebrationFeedDoneRef.current()
+      bubbleTimeoutsRef.current.delete(removeTimeout)
+    }, 2_100)
+    bubbleTimeoutsRef.current.add(removeTimeout)
+  }, [])
+
+  // The empty canister floats away shortly after the last shake, and an
+  // untouched canister quietly retires so it never lingers on the kiosk.
+  useEffect(() => {
+    if (!feeder || feeder.exiting) return undefined
+    const idleTimeout = window.setTimeout(
+      () => retireFeeder(feeder.token),
+      feeder.tapsLeft === 0 ? 1_600 : celebrationFeederIdleMs,
+    )
+    return () => window.clearTimeout(idleTimeout)
+  }, [feeder, retireFeeder])
+
+  const handleFeederTap = useCallback(() => {
+    if (!feeder || feeder.exiting || feeder.tapsLeft <= 0) return
+    if (size.width <= 0 || size.height <= 0) return
+
+    const tapsLeft = feeder.tapsLeft - 1
+    setFeeder({ ...feeder, tapsLeft, shakeSeq: feeder.shakeSeq + 1 })
+
+    const now = performance.now()
+    const centerX = size.width / 2 + randomBetween(-size.width * 0.05, size.width * 0.05)
+    const mouthY = Math.min(size.height * 0.26, 172)
+    feedingFrenzyRef.current = {
+      startedAt: now,
+      until: now + 4_600,
+      centerX,
+      surfaceY: Math.min(size.height * 0.4, mouthY + 145),
+    }
+
+    const seedId = Date.now()
+    const foodDrops: FallingFood[] = Array.from({ length: 15 }, (_, index) => ({
+      id: seedId * 100 + index,
+      x: centerX + randomBetween(-size.width * 0.1, size.width * 0.1),
+      y: mouthY + randomBetween(-18, 14),
+      targetY: randomBetween(size.height * 0.24, size.height * 0.54),
+      size: randomBetween(5, 10),
+      delayMs: index * 26 + randomBetween(0, 90),
+      driftX: randomBetween(-30, 30),
+    }))
+    setFood((current) => [...current, ...foodDrops].slice(-70))
+
+    for (const swimmer of swimmersRef.current.values()) {
+      swimmer.targetX = centerX + randomBetween(-size.width * 0.16, size.width * 0.16)
+      swimmer.targetY = feedingFrenzyRef.current.surfaceY + randomBetween(0, size.height * 0.16)
+      swimmer.pauseUntil = 0
+      swimmer.moodBoostUntil = now + 4_800
+      swimmer.speed = randomBetween(0.12, 0.18)
+    }
+
+    playFeedChime()
+    playAudioFrom(fishFeedingAudioSources, 0.42)
+
+    if (tapsLeft === 0) {
+      // The feeder's own hint says goodbye; just queue the happy chorus.
+      const happyTimeout = window.setTimeout(() => playAudioFrom(fishHappyNowAudioSources, 0.44), 5_200)
+      bubbleTimeoutsRef.current.add(happyTimeout)
+    }
+
+    const foodTimeout = window.setTimeout(() => {
+      setFood((current) => current.filter((item) => !foodDrops.some((drop) => drop.id === item.id)))
+      bubbleTimeoutsRef.current.delete(foodTimeout)
+    }, 5_200)
+    bubbleTimeoutsRef.current.add(foodTimeout)
+  }, [feeder, size.height, size.width])
+
+  useEffect(() => {
+    onTestFeederReady(() => setFeeder({ token: Date.now(), tapsLeft: celebrationFeederTaps, shakeSeq: 0, exiting: false }))
+    return () => onTestFeederReady(() => undefined)
+  }, [onTestFeederReady])
 
   const startTankSurprise = useCallback((forcedKind?: TankSurpriseKind) => {
     if (size.width <= 0 || size.height <= 0) return
@@ -1734,6 +1857,55 @@ function AquariumScene({
 
       {feedNotice && <div className="aquarium-feed-notice">{feedNotice}</div>}
 
+      {feeder && (
+        <div
+          className={`aquarium-feeder${feeder.exiting ? ' aquarium-feeder-exit' : ''}`}
+          data-aquarium-control
+        >
+          <span className="aquarium-feeder-line" aria-hidden="true" />
+          <button
+            type="button"
+            className="aquarium-feeder-button"
+            aria-label={
+              feeder.tapsLeft > 0
+                ? `Shake the fish food. ${feeder.tapsLeft} shake${feeder.tapsLeft === 1 ? '' : 's'} left.`
+                : 'The fish food canister is empty.'
+            }
+            onPointerDown={(event) => {
+              if (event.isPrimary) handleFeederTap()
+            }}
+            onClick={(event) => {
+              // Pointer taps are handled on pointerdown for kiosk snappiness;
+              // detail === 0 means this click came from the keyboard.
+              if (event.detail === 0) handleFeederTap()
+            }}
+          >
+            {feeder.tapsLeft > 0 && !feeder.exiting && <span className="aquarium-feeder-halo" aria-hidden="true" />}
+            <span
+              key={feeder.shakeSeq}
+              className={`aquarium-feeder-canister${feeder.shakeSeq > 0 ? ' aquarium-feeder-shake' : ''}`}
+              aria-hidden="true"
+            >
+              <FeederCanisterArt tapsLeft={feeder.tapsLeft} />
+            </span>
+            <span className="aquarium-feeder-pips" aria-hidden="true">
+              {Array.from({ length: celebrationFeederTaps }, (_, index) => (
+                <i key={index} className={index < celebrationFeederTaps - feeder.tapsLeft ? 'spent' : ''} />
+              ))}
+            </span>
+          </button>
+          <div className="aquarium-feeder-hint" aria-hidden="true">
+            {feeder.tapsLeft === celebrationFeederTaps
+              ? '👆 Tap the food to feed the fish!'
+              : feeder.tapsLeft > 1
+                ? `${feeder.tapsLeft} shakes left!`
+                : feeder.tapsLeft === 1
+                  ? 'One more shake!'
+                  : 'All gone — the fish loved it!'}
+          </div>
+        </div>
+      )}
+
       <AquariumPhoneBubble
         nodeRef={(node) => {
           phoneRef.current = node
@@ -2131,6 +2303,63 @@ function TallPlant() {
           strokeWidth={l.sw}
         />
       ))}
+    </svg>
+  )
+}
+
+function FeederCanisterArt({ tapsLeft }: { tapsLeft: number }) {
+  const id = `feeder-${useId().replace(/:/g, '')}`
+  const fillTop = 86 + ((celebrationFeederTaps - tapsLeft) / celebrationFeederTaps) * 88
+
+  return (
+    <svg viewBox="0 0 140 196" role="img" aria-hidden="true">
+      <defs>
+        <linearGradient id={`${id}-lid`} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" stopColor="#ff8a70" />
+          <stop offset="0.5" stopColor="#e2543f" />
+          <stop offset="1" stopColor="#b03a2c" />
+        </linearGradient>
+        <linearGradient id={`${id}-glass`} x1="0" y1="0" x2="1" y2="0">
+          <stop offset="0" stopColor="#ffffff" stopOpacity="0.55" />
+          <stop offset="0.25" stopColor="#ffffff" stopOpacity="0.16" />
+          <stop offset="0.8" stopColor="#ffffff" stopOpacity="0.12" />
+          <stop offset="1" stopColor="#ffffff" stopOpacity="0.4" />
+        </linearGradient>
+        <linearGradient id={`${id}-flakes`} x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" stopColor="#ffd257" />
+          <stop offset="1" stopColor="#e8940f" />
+        </linearGradient>
+        <clipPath id={`${id}-body`}>
+          <rect x="22" y="44" width="96" height="132" rx="18" />
+        </clipPath>
+      </defs>
+
+      <rect x="22" y="44" width="96" height="132" rx="18" fill={`url(#${id}-glass)`} stroke="#173247" strokeWidth="4" />
+
+      <g clipPath={`url(#${id}-body)`}>
+        <rect x="22" y={fillTop} width="96" height="132" fill={`url(#${id}-flakes)`} style={{ transition: 'y 0.4s ease' }} />
+        <g fill="#b45309" opacity={0.55 * Math.max(0.2, tapsLeft / celebrationFeederTaps)}>
+          <circle cx="42" cy="112" r="3" /><circle cx="66" cy="126" r="2.4" />
+          <circle cx="92" cy="108" r="2.8" /><circle cx="54" cy="146" r="2.6" />
+          <circle cx="82" cy="152" r="3.1" /><circle cx="100" cy="136" r="2.2" />
+          <circle cx="38" cy="160" r="2.5" /><circle cx="70" cy="166" r="2.8" />
+        </g>
+      </g>
+
+      <rect x="22" y="96" width="96" height="42" fill="#fff8e7" stroke="#173247" strokeWidth="3.4" />
+      <text x="70" y="114" textAnchor="middle" fontFamily="system-ui, sans-serif" fontSize="15" fontWeight="900" fill="#173247" letterSpacing="1">FISH</text>
+      <text x="70" y="131" textAnchor="middle" fontFamily="system-ui, sans-serif" fontSize="15" fontWeight="900" fill="#e2543f" letterSpacing="1">FLAKES</text>
+
+      <path d="M34 54 C31 90 31 130 34 166" fill="none" stroke="#ffffff" strokeOpacity="0.65" strokeWidth="6" strokeLinecap="round" />
+
+      <rect x="14" y="18" width="112" height="34" rx="12" fill={`url(#${id}-lid)`} stroke="#173247" strokeWidth="4" />
+      <rect x="14" y="40" width="112" height="8" fill="#8f2f23" opacity="0.55" />
+      <path d="M26 26 C56 21 84 21 114 26" fill="none" stroke="#ffc9b8" strokeOpacity="0.8" strokeWidth="4" strokeLinecap="round" />
+
+      <g fill="#173247" opacity="0.85">
+        <circle cx="46" cy="30" r="2.6" /><circle cx="62" cy="27" r="2.6" />
+        <circle cx="78" cy="27" r="2.6" /><circle cx="94" cy="30" r="2.6" />
+      </g>
     </svg>
   )
 }

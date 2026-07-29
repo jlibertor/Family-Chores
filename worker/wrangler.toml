@@ -16,6 +16,9 @@ SMS_ENABLED = "true"
 SMS_TEST_MODE = "false"
 SMS_TEST_NUMBER = "+13105035221"
 ALERTING_FROM_PHONE_NUMBER = "+13105934267"
+# Public base URL of this worker; Twilio fetches the BennyFish MMS images from
+# here. Unset/empty falls back to text-only hunger messages.
+PUBLIC_BASE_URL = "https://family-chores-api.jlibertor.workers.dev"
 
 # Configure the real parent PIN as a Cloudflare secret:
 # wrangler secret put PARENT_PIN
