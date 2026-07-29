@@ -4,10 +4,10 @@ Definitive reference for the chore → fish mood math. The implementation lives 
 `worker/src/index.ts` (`getBaseAquariumMood`, `getParticipationCeilingMood`,
 `getAquariumMood`, `getAquariumMoodMessage`, `addAquariumFoodForCompletion`,
 `applyAquariumMaintenance`, `triggerAquariumPanic`, `clearAquariumPanic`,
-`triggerAquariumEverythingGood`). This doc is written to match that code exactly;
+`triggerAquariumEverythingGood`, `moodFromDayProgress`, `hoursIntoHouseholdDay`). This doc is written to match that code exactly;
 if they ever disagree, the code wins and this doc has a bug.
 
-Last verified against the code: **2026-07-13**. The mood-math fixes shipped on
+Last verified against the code: **2026-07-23**. The mood-math fixes shipped on
 2026-07-03 are recorded in [Behavior fixes](#behavior-fixes-2026-07-03).
 
 ---
@@ -107,13 +107,27 @@ The day rolls over at Pacific midnight regardless of where a device is.
 | 3 or more | `happy` |
 | 2 | `content` |
 | 1 | `hungry` |
-| 0 | time-based decay (below) |
+| 0 | worse of day-progress and feed-decay (below) |
 
 One morning routine is deliberately not enough — the tank wants real effort.
 
-### Zero chores: time decay from `last_fed_at`
+### Zero chores: worse of day-progress and feed-decay
 
-With no chores yet today, the mood decays from the last feeding time:
+With no chores yet today, the mood is the **worse** (`worseAquariumMood`) of two
+signals, so a chore-less day gets visibly hungrier as it wears on *and* a tank
+left unfed for days stays miserable even first thing in the morning.
+
+**1. Day progress** (`moodFromDayProgress`, keyed on the local hour of day in
+`householdTimeZone` via `hoursIntoHouseholdDay`) — hunger builds through today:
+
+| Local time (no chores today) | Mood |
+|---|---|
+| before 1:00 PM (incl. overnight/morning grace) | `peckish` |
+| 1:00 PM – 5:00 PM | `hungry` |
+| 5:00 PM – 8:00 PM | `very_hungry` |
+| 8:00 PM onward | `sad` |
+
+**2. Feed decay** (`hoursSinceAquariumFed`) — carries multi-day neglect:
 
 | Hours since last fed | Mood |
 |---|---|
@@ -121,6 +135,17 @@ With no chores yet today, the mood decays from the last feeding time:
 | ≤ 32 | `hungry` |
 | ≤ 44 | `very_hungry` |
 | > 44 (or `last_fed_at` missing/unparseable) | `sad` |
+
+The final zero-chore mood is `worseAquariumMood(feedDecay, dayProgress)`.
+
+> Fixed 2026-07-23: previously the zero-chore mood was feed-decay **only**.
+> Because the last chore of a day is usually late evening and `peckish` lasts a
+> full 20 hours, one late chore bought a nearly chore-proof next day — the tank
+> read `peckish` through most of a completely idle day. The day-progress signal
+> makes an idle day escalate on the wall clock; feed-decay is kept so genuine
+> multi-day neglect still bottoms out at `sad`. Morning grace (before 1 PM) keeps
+> the fish from being miserable before anyone is up. Curve is tunable via the
+> `aquariumDayHungerHour` constant.
 
 Note the tank never reports `happy` or `content` on decay alone — yesterday's work
 buys stability, not celebration. Today's chores have to actually start.
