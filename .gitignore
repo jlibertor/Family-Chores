@@ -158,3 +158,6 @@ _to_delete/
 tmp/
 Claude outputs/
 docs/handoff/submarine-wip/
+
+# Face model files copied from node_modules by scripts/copy-face-models.mjs
+frontend/public/models/

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import './App.css'
 import { avatars, defaultAvatarId, getAvatar } from './avatars'
 import { getBugDefinition } from './bugs'
@@ -13,6 +13,9 @@ import {
 } from './components/aquarium/AquariumView'
 import { ComicView } from './components/story/ComicView'
 import { BugPhysicsBox, type ActiveBugViewModel } from './components/bugs/BugPhysicsBox'
+
+// The talking fish lab brings a face library with it, so it is fetched only when a parent opens it.
+const FishTalkLab = lazy(() => import('./components/fishtalk/FishTalkLab'))
 
 type MemberType = 'adult' | 'child'
 type FrequencyType = 'daily' | 'weekdays' | 'weekends' | 'weekly' | 'monthly' | 'as_needed'
@@ -1230,6 +1233,7 @@ function App() {
           onTestModeChange={(enabled) => void saveTestMode(enabled)}
           onCatPawScheduleChange={(at) => void saveCatPawSchedule(at)}
           onExport={() => void exportHouseholdData()}
+          onHoldSession={resetIdleTimer}
         />
       )}
 
@@ -1931,6 +1935,7 @@ function AdminView({
   onTestModeChange,
   onCatPawScheduleChange,
   onExport,
+  onHoldSession,
 }: {
   apiBaseUrl: string
   pin: string
@@ -1959,8 +1964,10 @@ function AdminView({
   onTestModeChange: (enabled: boolean) => void
   onCatPawScheduleChange: (at: Date | null) => void
   onExport: () => void
+  /** Lets a running talking fish test count as activity for the idle timeout. */
+  onHoldSession: () => void
 }) {
-  const [section, setSection] = useState<'menu' | 'reports' | 'members' | 'chores' | 'notes' | 'aquarium' | 'texts' | 'settings' | 'backup' | 'stories'>('menu')
+  const [section, setSection] = useState<'menu' | 'reports' | 'members' | 'chores' | 'notes' | 'aquarium' | 'texts' | 'settings' | 'backup' | 'stories' | 'fishtalk'>('menu')
   if (!unlocked) {
     return (
       <section className="screen narrow">
@@ -2030,6 +2037,10 @@ function AdminView({
           <button type="button" onClick={() => setSection('settings')}>
             <strong>Settings</strong>
             <span>Turn test mode on or off.</span>
+          </button>
+          <button type="button" onClick={() => setSection('fishtalk')}>
+            <strong>Talking fish lab</strong>
+            <span>Try fish voices, face recognition and a short chat on this tablet.</span>
           </button>
         </div>
       </section>
@@ -2200,6 +2211,12 @@ function AdminView({
 
       {section === 'stories' && (
         <ComicView apiBaseUrl={apiBaseUrl} members={members} previewMode />
+      )}
+
+      {section === 'fishtalk' && (
+        <Suspense fallback={<p>Loading the talking fish lab…</p>}>
+          <FishTalkLab apiBaseUrl={apiBaseUrl} pin={pin} members={members} onHoldSession={onHoldSession} />
+        </Suspense>
       )}
 
       {section === 'settings' && (
@@ -2553,7 +2570,7 @@ function sortChoresForHousehold(items: Chore[]) {
   return [...items].sort((left, right) => left.name.localeCompare(right.name))
 }
 
-function setupSectionTitle(section: 'menu' | 'reports' | 'members' | 'chores' | 'notes' | 'aquarium' | 'texts' | 'settings' | 'backup' | 'stories') {
+function setupSectionTitle(section: 'menu' | 'reports' | 'members' | 'chores' | 'notes' | 'aquarium' | 'texts' | 'settings' | 'backup' | 'stories' | 'fishtalk') {
   if (section === 'reports') return 'Chore reports'
   if (section === 'members') return 'Manage family members'
   if (section === 'chores') return 'Manage chores'
@@ -2563,6 +2580,7 @@ function setupSectionTitle(section: 'menu' | 'reports' | 'members' | 'chores' | 
   if (section === 'settings') return 'Settings'
   if (section === 'backup') return 'Backup'
   if (section === 'stories') return 'Preview stories'
+  if (section === 'fishtalk') return 'Talking fish lab'
   return 'What do you want to manage?'
 }
 

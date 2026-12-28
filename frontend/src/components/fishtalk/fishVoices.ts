@@ -1,0 +1,211 @@
+// Talking fish lab, bet 1: can both adults tell the fish apart by ear?
+//
+// The fish, their audition lines, the starting voice settings and the
+// bookkeeping for a blind listening round. Pure: no DOM, no audio.
+// (docs/handoff/open/talking_fish_test_plan.md)
+
+export const fishIds = ['benny', 'pufferfish'] as const
+export type FishId = (typeof fishIds)[number]
+
+export const fishNames: Record<FishId, string> = {
+  benny: 'Benny',
+  pufferfish: 'Pufferfish',
+}
+
+export const otherFish = (fish: FishId): FishId => (fish === 'benny' ? 'pufferfish' : 'benny')
+
+/** Both fish say this one, so the only difference is the voice. */
+export const auditionLine = 'Judy, did you hear that? I think someone just opened the fish food.'
+
+/**
+ * Ten lines each, in character, for the "does it get annoying after ten
+ * replies" run. Kept short: the cloud voice is billed by the character.
+ */
+export const sampleLines: Record<FishId, readonly string[]> = {
+  benny: [
+    "Oh! Hi! Is it feeding time? It feels like feeding time.",
+    "Somebody did the dishes! I saw it! Best day ever.",
+    "Wait, what was I saying? Something moved. It was my reflection.",
+    "Good morning! Or evening. The light is on, so it's one of those.",
+    "I swam a whole lap just now. Did you see? I can do it again.",
+    "Is that a snack? For me? No? Okay. Still love you.",
+    "The pufferfish says I talk too much. I disagree, and here's why. Ooh, bubbles!",
+    "You're back! I counted the seconds. I lost count at four.",
+    "Chores make the food happen. I don't know how. I don't ask.",
+    "Come closer, I have a secret. I forgot it. Come back later.",
+  ],
+  pufferfish: [
+    "Evening. I see the kitchen is still here.",
+    "Someone took out the trash. I noticed. I notice everything.",
+    "Benny is doing laps again. I have decided not to have an opinion.",
+    "I am not puffed up. This is how I look when the dishwasher starts.",
+    "Feeding time. No rush. I have nowhere else to be.",
+    "You again. Good. I had grown used to you.",
+    "I have been watching the fridge. It has done nothing. Riveting.",
+    "If you want enthusiasm, the small one is over there.",
+    "The floor was swept. Remarkable. The tank approves, quietly.",
+    "I'll be here. Floating. As is tradition.",
+  ],
+}
+
+export type VoiceEngine = 'tablet' | 'cloud'
+
+export const engineNames: Record<VoiceEngine, string> = {
+  tablet: 'Tablet voice',
+  cloud: 'Cloud voice',
+}
+
+/** Settings for the tablet's own speech synthesis. */
+export type TabletVoiceSettings = {
+  /** `SpeechSynthesisVoice.voiceURI`, or null for the tablet's default voice. */
+  voiceURI: string | null
+  rate: number
+  pitch: number
+  volume: number
+}
+
+/** Settings for the cloud voice. Speed and pitch move together, like a tape. */
+export type CloudVoiceSettings = {
+  voice: string
+  rate: number
+  volume: number
+}
+
+export type FishVoiceSettings = {
+  /** The engine kept for this fish, used by the conversation test. */
+  engine: VoiceEngine
+  tablet: TabletVoiceSettings
+  cloud: CloudVoiceSettings
+}
+
+export type VoiceSettings = Record<FishId, FishVoiceSettings>
+
+/** Benny quick and bright, Pufferfish slow and low. Starting points to tune by ear. */
+export const defaultVoiceSettings: VoiceSettings = {
+  benny: {
+    engine: 'cloud',
+    tablet: { voiceURI: null, rate: 1.15, pitch: 1.4, volume: 1 },
+    cloud: { voice: 'aries', rate: 1.06, volume: 1 },
+  },
+  pufferfish: {
+    engine: 'cloud',
+    tablet: { voiceURI: null, rate: 0.88, pitch: 0.6, volume: 1 },
+    cloud: { voice: 'draco', rate: 0.96, volume: 1 },
+  },
+}
+
+export const rateRange = { min: 0.7, max: 1.4, step: 0.02 } as const
+export const pitchRange = { min: 0.3, max: 2, step: 0.05 } as const
+
+export const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value))
+
+const finiteOr = (value: unknown, fallback: number) => (typeof value === 'number' && Number.isFinite(value) ? value : fallback)
+
+/** Rebuilds saved settings, falling back field by field so an old or damaged save cannot break the lab. */
+export function sanitizeVoiceSettings(saved: unknown): VoiceSettings {
+  const source = saved && typeof saved === 'object' ? (saved as Record<string, unknown>) : {}
+  const result = {} as VoiceSettings
+  for (const fish of fishIds) {
+    const fallback = defaultVoiceSettings[fish]
+    const entry = (source[fish] && typeof source[fish] === 'object' ? source[fish] : {}) as Record<string, unknown>
+    const tablet = (entry.tablet && typeof entry.tablet === 'object' ? entry.tablet : {}) as Record<string, unknown>
+    const cloud = (entry.cloud && typeof entry.cloud === 'object' ? entry.cloud : {}) as Record<string, unknown>
+    result[fish] = {
+      engine: entry.engine === 'tablet' || entry.engine === 'cloud' ? entry.engine : fallback.engine,
+      tablet: {
+        voiceURI: typeof tablet.voiceURI === 'string' ? tablet.voiceURI : null,
+        rate: clamp(finiteOr(tablet.rate, fallback.tablet.rate), rateRange.min, rateRange.max),
+        pitch: clamp(finiteOr(tablet.pitch, fallback.tablet.pitch), pitchRange.min, pitchRange.max),
+        volume: clamp(finiteOr(tablet.volume, 1), 0, 1),
+      },
+      cloud: {
+        voice: typeof cloud.voice === 'string' && cloud.voice ? cloud.voice : fallback.cloud.voice,
+        rate: clamp(finiteOr(cloud.rate, fallback.cloud.rate), rateRange.min, rateRange.max),
+        volume: clamp(finiteOr(cloud.volume, 1), 0, 1),
+      },
+    }
+  }
+  return result
+}
+
+// ------------------------------------------------------------- blind round
+
+/** Longest run of the same fish in a play order. */
+export function longestRun(order: readonly FishId[]): number {
+  let longest = 0
+  let run = 0
+  for (let index = 0; index < order.length; index += 1) {
+    run = index > 0 && order[index] === order[index - 1] ? run + 1 : 1
+    longest = Math.max(longest, run)
+  }
+  return longest
+}
+
+/**
+ * A shuffled play order for a blind round: each fish the same number of
+ * times (one extra for one of them when `plays` is odd) and never more than
+ * three of the same in a row, so a listener cannot lean on a streak and a
+ * lucky guesser cannot pass by always answering the same fish.
+ */
+export function blindOrder(plays: number, random: () => number = Math.random): FishId[] {
+  const count = Math.max(0, Math.floor(plays))
+  const half = Math.floor(count / 2)
+  const bag: FishId[] = [
+    ...Array.from({ length: half }, () => 'benny' as const),
+    ...Array.from({ length: half }, () => 'pufferfish' as const),
+  ]
+  if (count % 2 === 1) bag.push(random() < 0.5 ? 'benny' : 'pufferfish')
+
+  let order = bag
+  for (let attempt = 0; attempt < 40; attempt += 1) {
+    order = [...bag]
+    for (let index = order.length - 1; index > 0; index -= 1) {
+      const swap = Math.floor(random() * (index + 1))
+      ;[order[index], order[swap]] = [order[swap], order[index]]
+    }
+    if (longestRun(order) <= 3) break
+  }
+  return order
+}
+
+export type BlindTally = {
+  plays: number
+  correct: number
+  byFish: Record<FishId, { plays: number; correct: number }>
+}
+
+export const emptyBlindTally = (): BlindTally => ({
+  plays: 0,
+  correct: 0,
+  byFish: { benny: { plays: 0, correct: 0 }, pufferfish: { plays: 0, correct: 0 } },
+})
+
+/** Adds one blind play: which fish really spoke, and which the listener named. */
+export function recordBlindPlay(tally: BlindTally, actual: FishId, guess: FishId): BlindTally {
+  const hit = actual === guess ? 1 : 0
+  return {
+    plays: tally.plays + 1,
+    correct: tally.correct + hit,
+    byFish: {
+      ...tally.byFish,
+      [actual]: { plays: tally.byFish[actual].plays + 1, correct: tally.byFish[actual].correct + hit },
+    },
+  }
+}
+
+// ----------------------------------------------------------------- ratings
+
+export const ratingScales = ['clarity', 'naturalness', 'personality'] as const
+export type RatingScale = (typeof ratingScales)[number]
+
+export type VoiceRating = Record<RatingScale, number | null> & {
+  /** Did it get annoying after ten replies? */
+  annoying: boolean | null
+}
+
+export const emptyVoiceRating = (): VoiceRating => ({
+  clarity: null,
+  naturalness: null,
+  personality: null,
+  annoying: null,
+})

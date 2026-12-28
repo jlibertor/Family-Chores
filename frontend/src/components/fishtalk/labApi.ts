@@ -1,0 +1,109 @@
+// Talking fish lab: the page's calls to the Worker
+// (/api/admin/fish-talk/, behind the parent PIN).
+
+import type { FishId } from './fishVoices'
+import type { Turn } from './conversation'
+
+export type ReplyProviderId = 'workers-ai' | 'claude'
+
+export type CloudVoice = { id: string; gender: string; accent: string; traits: string }
+
+export type LabStatus = {
+  enabled: boolean
+  voice: { available: boolean; provider: string; model: string; voices: CloudVoice[]; defaults: Record<FishId, string> }
+  transcription: { available: boolean; provider: string; model: string }
+  conversation: {
+    available: boolean
+    provider: ReplyProviderId
+    model: string
+    providers: { id: ReplyProviderId; name: string; model: string; available: boolean }[]
+  }
+  limits: { speakChars: number; messageChars: number; dailyCalls: number }
+  usage: { day: string; calls: number; durable: boolean }
+  resultsStore: boolean
+}
+
+export type ReplyResult = {
+  reply: string
+  refused: boolean
+  provider: ReplyProviderId
+  model: string
+  usage: { inputTokens: number; outputTokens: number }
+}
+
+export type SavedResults = { savedAt: string; host: string; summary: string; log: unknown }
+
+export class LabError extends Error {
+  status: number
+  detail: string | null
+
+  constructor(message: string, status: number, detail: string | null = null) {
+    super(message)
+    this.name = 'LabError'
+    this.status = status
+    this.detail = detail
+  }
+}
+
+export type LabApi = ReturnType<typeof createLabApi>
+
+export function createLabApi(apiBaseUrl: string, pin: string) {
+  const call = async (route: string, init: RequestInit = {}) => {
+    let response: Response
+    try {
+      response = await fetch(`${apiBaseUrl}/api/admin/fish-talk/${route}`, {
+        ...init,
+        headers: { 'Content-Type': 'application/json', 'X-Parent-Pin': pin, ...init.headers },
+      })
+    } catch (error) {
+      if (error instanceof DOMException && error.name === 'AbortError') throw error
+      throw new LabError('Could not reach the chores server. Check the Wi-Fi.', 0)
+    }
+    if (response.ok) return response
+
+    let message = `The server answered ${response.status}.`
+    let detail: string | null = null
+    try {
+      const body = (await response.json()) as { error?: string; detail?: string }
+      if (body.error) message = body.error
+      detail = body.detail ?? null
+    } catch {
+      // Not JSON: keep the status line.
+    }
+    throw new LabError(message, response.status, detail)
+  }
+
+  const json = async <T>(route: string, init?: RequestInit) => (await (await call(route, init)).json()) as T
+  const post = (body: unknown, signal?: AbortSignal): RequestInit => ({ method: 'POST', body: JSON.stringify(body), signal })
+
+  return {
+    status: () => json<LabStatus>('status'),
+
+    /** The line as MP3 bytes. */
+    speak: async (text: string, voice: string, signal?: AbortSignal) =>
+      (await call('speak', post({ text, voice }, signal))).arrayBuffer(),
+
+    /** The same, as a response whose MP3 body can be played while it is still arriving. */
+    speakStream: (text: string, voice: string, signal?: AbortSignal) => call('speak', post({ text, voice }, signal)),
+
+    transcribe: (audio: string, names: readonly string[], signal?: AbortSignal) =>
+      json<{ text: string; durationSeconds: number | null }>('transcribe', post({ audio, names }, signal)),
+
+    reply: (
+      input: {
+        fish: FishId
+        speaker: string | null
+        text: string
+        history: readonly Turn[]
+        bystanders: boolean
+        provider?: ReplyProviderId
+      },
+      signal?: AbortSignal,
+    ) => json<ReplyResult>('reply', post(input, signal)),
+
+    loadResults: async () => (await json<{ results: SavedResults | null }>('results')).results,
+
+    saveResults: (payload: { log: unknown; summary: string; host: string }) =>
+      json<{ savedAt: string }>('results', { method: 'PUT', body: JSON.stringify(payload) }),
+  }
+}

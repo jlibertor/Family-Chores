@@ -1,0 +1,406 @@
+// Talking fish lab: making sound. The tablet's own speech (the browser's
+// speech synthesis, or Fully Kiosk's when the page runs inside Fully) and the
+// cloud voice (MP3 from the Worker, played through Web Audio so two voices
+// can be matched for loudness and given a speed).
+
+import type { FishVoiceSettings, VoiceEngine } from './fishVoices'
+import type { LabApi } from './labApi'
+import { downmixToMono, matchingGain, peakLevel, resample, rmsLevel, speechSampleRate } from './wav.ts'
+
+/** The parts of Fully Kiosk's JavaScript interface the lab uses. */
+export type FullyBridge = {
+  textToSpeech?: (text: string, localeOrVoice?: string) => void
+  stopTextToSpeech?: () => void
+  getSensorValue?: (type: number) => number
+  getFullyVersion?: () => string
+  getDeviceModel?: () => string
+}
+
+export const fullyBridge = (): FullyBridge | null =>
+  (window as unknown as { fully?: FullyBridge }).fully ?? null
+
+export type TabletSpeech = 'browser' | 'fully' | 'none'
+
+export function tabletSpeech(): TabletSpeech {
+  if ('speechSynthesis' in window && typeof SpeechSynthesisUtterance !== 'undefined') return 'browser'
+  if (typeof fullyBridge()?.textToSpeech === 'function') return 'fully'
+  return 'none'
+}
+
+type Clip = { buffer: AudioBuffer; gain: number }
+
+/** A fraction of a second of silence, played from a tap so later replies are allowed to start on their own. */
+const silentWav =
+  'data:audio/wav;base64,UklGRkQDAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YSADAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=='
+
+/** True where an MP3 can be played while it is still downloading. */
+export const canStreamVoice = (): boolean =>
+  typeof MediaSource !== 'undefined' && MediaSource.isTypeSupported('audio/mpeg')
+
+function joinBytes(chunks: readonly Uint8Array[]): ArrayBuffer {
+  const joined = new Uint8Array(chunks.reduce((total, chunk) => total + chunk.length, 0))
+  let offset = 0
+  for (const chunk of chunks) {
+    joined.set(chunk, offset)
+    offset += chunk.length
+  }
+  return joined.buffer
+}
+
+export type SpeakOutcome = {
+  engine: VoiceEngine
+  /** Characters sent to the cloud voice for this line; 0 for the tablet voice or a replay from the cache. */
+  billedChars: number
+  /** Milliseconds from asking to the sound starting. */
+  startMs: number
+  /** False when the line was cut off by Stop or by another line. */
+  finished: boolean
+}
+
+export class VoicePlayer {
+  private context: AudioContext | null = null
+  private clips = new Map<string, Clip>()
+  private source: AudioBufferSourceNode | null = null
+  private element: HTMLAudioElement | null = null
+  private elementBusy = false
+  private stopCurrent: (() => void) | null = null
+  private generation = 0
+  private readonly api: LabApi
+  private readonly onSpeaking: (speaking: boolean) => void
+  private readonly onSent: (what: string | null) => void
+
+  constructor(api: LabApi, onSpeaking: (speaking: boolean) => void, onSent: (what: string | null) => void) {
+    this.api = api
+    this.onSpeaking = onSpeaking
+    this.onSent = onSent
+  }
+
+  /** Call from a tap: browsers only let audio start after one. */
+  async audio(): Promise<AudioContext> {
+    if (!this.context) this.context = new AudioContext()
+    if (this.context.state === 'suspended') await this.context.resume()
+    return this.context
+  }
+
+  /**
+   * Call from a tap before a reply is due. Browsers and kiosk apps only let
+   * sound start by itself on a player the person has already started once.
+   */
+  prime(): void {
+    void this.audio().catch(() => {})
+    if (this.elementBusy) return
+    if (!this.element) this.element = new Audio()
+    const element = this.element
+    element.src = silentWav
+    void element.play().catch(() => {})
+  }
+
+  private async keepClip(key: string, bytes: ArrayBuffer): Promise<Clip> {
+    const context = await this.audio()
+    const buffer = await context.decodeAudioData(bytes)
+    const mono = downmixToMono(Array.from({ length: buffer.numberOfChannels }, (_, index) => buffer.getChannelData(index)))
+    const clip = { buffer, gain: matchingGain(rmsLevel(mono), peakLevel(mono)) }
+    this.clips.set(key, clip)
+    // A long session should not hold every line ever spoken.
+    if (this.clips.size > 80) this.clips.delete(this.clips.keys().next().value as string)
+    return clip
+  }
+
+  /** The cloud clip for a line, fetched once and loudness-matched. */
+  private async clip(text: string, voice: string, signal?: AbortSignal): Promise<{ clip: Clip; billedChars: number }> {
+    const key = `${voice}|${text}`
+    const cached = this.clips.get(key)
+    if (cached) return { clip: cached, billedChars: 0 }
+
+    this.onSent(`"${text.length > 60 ? `${text.slice(0, 57)}…` : text}" to the cloud voice`)
+    let bytes: ArrayBuffer
+    try {
+      bytes = await this.api.speak(text, voice, signal)
+    } finally {
+      this.onSent(null)
+    }
+    return { clip: await this.keepClip(key, bytes), billedChars: text.length }
+  }
+
+  /**
+   * Plays the cloud voice while it is still arriving. The voice is generated
+   * at about the speed it is spoken, so waiting for the whole clip would add
+   * its full length to the delay before the first word. Resolves `null` when
+   * this browser will not start the sound, so the caller can fall back.
+   */
+  private async streamClip(
+    text: string,
+    voice: string,
+    rate: number,
+    volume: number,
+    started: () => void,
+    signal?: AbortSignal,
+  ): Promise<{ finished: boolean } | null> {
+    if (!canStreamVoice() || this.elementBusy) return null
+    if (!this.element) this.element = new Audio()
+    const element = this.element
+    const key = `${voice}|${text}`
+    const abort = new AbortController()
+    const onOuterAbort = () => abort.abort()
+    signal?.addEventListener('abort', onOuterAbort, { once: true })
+
+    this.elementBusy = true
+    this.onSent(`"${text.length > 60 ? `${text.slice(0, 57)}…` : text}" to the cloud voice`)
+    const mediaSource = new MediaSource()
+    const url = URL.createObjectURL(mediaSource)
+    const chunks: Uint8Array[] = []
+    let cut = false
+    let refused = false
+    let settle: (finished: boolean) => void = () => {}
+    const ended = new Promise<boolean>((resolve) => {
+      settle = resolve
+    })
+
+    this.stopCurrent = () => {
+      cut = true
+      abort.abort()
+      element.pause()
+      settle(false)
+    }
+
+    try {
+      const response = await this.api.speakStream(text, voice, abort.signal)
+      const reader = response.body?.getReader()
+      if (!reader) throw new Error('The voice came back empty.')
+
+      element.src = url
+      element.playbackRate = rate
+      // Speed and pitch move together, the same as the loudness-matched clips.
+      element.preservesPitch = false
+      element.volume = volume
+      element.onplaying = () => {
+        element.onplaying = null
+        started()
+      }
+      element.onended = () => settle(true)
+      element.onerror = () => settle(false)
+
+      if (mediaSource.readyState !== 'open') {
+        await new Promise<void>((resolve) => mediaSource.addEventListener('sourceopen', () => resolve(), { once: true }))
+      }
+      const buffer = mediaSource.addSourceBuffer('audio/mpeg')
+      const append = (bytes: Uint8Array) =>
+        new Promise<void>((resolve, reject) => {
+          buffer.addEventListener('updateend', () => resolve(), { once: true })
+          buffer.addEventListener('error', () => reject(new Error('The voice could not be played.')), { once: true })
+          buffer.appendBuffer(bytes as BufferSource)
+        })
+
+      let asked = false
+      const pump = (async () => {
+        for (;;) {
+          const { value, done } = await reader.read()
+          if (done) break
+          chunks.push(value)
+          await append(value)
+          if (!asked) {
+            asked = true
+            element.play().catch((error: unknown) => {
+              if (cut) return
+              // The browser wants a tap first: hand back to the caller.
+              refused = error instanceof DOMException && error.name === 'NotAllowedError'
+              settle(false)
+            })
+          }
+        }
+        if (mediaSource.readyState === 'open') mediaSource.endOfStream()
+      })()
+      pump.catch(() => settle(false))
+
+      const finished = await ended
+      this.onSent(null)
+      if (cut) return { finished: false }
+
+      // Keep the whole clip for replays, whether or not it could be played now.
+      await pump.catch(() => {})
+      if (chunks.length > 0) await this.keepClip(key, joinBytes(chunks)).catch(() => {})
+      return refused ? null : { finished }
+    } catch (error) {
+      if (cut) return { finished: false }
+      throw error
+    } finally {
+      this.onSent(null)
+      signal?.removeEventListener('abort', onOuterAbort)
+      element.onplaying = null
+      element.onended = null
+      element.onerror = null
+      element.removeAttribute('src')
+      element.load()
+      URL.revokeObjectURL(url)
+      this.elementBusy = false
+    }
+  }
+
+  /** The cloud voice saying a line, as 16 kHz mono samples: what the cloud check feeds to transcription. */
+  async cloudSamples(text: string, voice: string, signal?: AbortSignal): Promise<{ samples: Float32Array; billedChars: number }> {
+    const { clip, billedChars } = await this.clip(text, voice, signal)
+    const mono = downmixToMono(
+      Array.from({ length: clip.buffer.numberOfChannels }, (_, index) => clip.buffer.getChannelData(index)),
+    )
+    return { samples: resample(mono, clip.buffer.sampleRate, speechSampleRate), billedChars }
+  }
+
+  /** Speaks a line and resolves when it ends (or is cut off). `onStart` fires as the sound begins. */
+  async speak(
+    text: string,
+    settings: FishVoiceSettings,
+    options: { engine?: VoiceEngine; onStart?: () => void; signal?: AbortSignal; stream?: boolean } = {},
+  ): Promise<SpeakOutcome> {
+    this.stop()
+    const turn = (this.generation += 1)
+    const engine = options.engine ?? settings.engine
+    const asked = performance.now()
+    let startMs = 0
+    const started = () => {
+      startMs = performance.now() - asked
+      this.onSpeaking(true)
+      options.onStart?.()
+    }
+
+    try {
+      if (engine === 'cloud') {
+        // A line not heard before, where the delay matters: play it as it arrives.
+        if (options.stream && !this.clips.has(`${settings.cloud.voice}|${text}`)) {
+          const streamed = await this.streamClip(
+            text,
+            settings.cloud.voice,
+            settings.cloud.rate,
+            settings.cloud.volume,
+            started,
+            options.signal,
+          )
+          if (streamed) return { engine, billedChars: text.length, startMs, finished: streamed.finished }
+          if (turn !== this.generation) return { engine, billedChars: text.length, startMs: 0, finished: false }
+          // Not allowed to start by itself here: the clip is already kept, so play it the other way.
+          if (this.clips.has(`${settings.cloud.voice}|${text}`)) {
+            const kept = this.clips.get(`${settings.cloud.voice}|${text}`) as Clip
+            const finished = await this.playClip(kept, settings.cloud.rate, settings.cloud.volume, started)
+            return { engine, billedChars: text.length, startMs, finished }
+          }
+        }
+        const { clip, billedChars } = await this.clip(text, settings.cloud.voice, options.signal)
+        if (turn !== this.generation) return { engine, billedChars, startMs: 0, finished: false }
+        const finished = await this.playClip(clip, settings.cloud.rate, settings.cloud.volume, started)
+        return { engine, billedChars, startMs, finished }
+      }
+      const finished = await this.speakOnTablet(text, settings, started)
+      return { engine, billedChars: 0, startMs, finished }
+    } finally {
+      if (turn === this.generation) this.onSpeaking(false)
+    }
+  }
+
+  private async playClip(clip: Clip, rate: number, volume: number, started: () => void): Promise<boolean> {
+    const context = await this.audio()
+    const source = context.createBufferSource()
+    const gain = context.createGain()
+    source.buffer = clip.buffer
+    source.playbackRate.value = rate
+    gain.gain.value = clip.gain * volume
+    source.connect(gain).connect(context.destination)
+
+    return new Promise<boolean>((resolve) => {
+      let cut = false
+      source.onended = () => {
+        if (this.source === source) this.source = null
+        resolve(!cut)
+      }
+      this.source = source
+      this.stopCurrent = () => {
+        cut = true
+        try {
+          source.stop()
+        } catch {
+          // Already stopped.
+        }
+      }
+      source.start()
+      started()
+    })
+  }
+
+  private speakOnTablet(text: string, settings: FishVoiceSettings, started: () => void): Promise<boolean> {
+    const kind = tabletSpeech()
+    if (kind === 'browser') {
+      return new Promise<boolean>((resolve, reject) => {
+        const utterance = new SpeechSynthesisUtterance(text)
+        const voice = window.speechSynthesis.getVoices().find((candidate) => candidate.voiceURI === settings.tablet.voiceURI)
+        if (voice) utterance.voice = voice
+        utterance.rate = settings.tablet.rate
+        utterance.pitch = settings.tablet.pitch
+        utterance.volume = settings.tablet.volume
+        let cut = false
+        utterance.onstart = started
+        utterance.onend = () => resolve(!cut)
+        utterance.onerror = (event) => {
+          if (event.error === 'canceled' || event.error === 'interrupted') resolve(false)
+          else reject(new Error(`The tablet voice failed (${event.error}).`))
+        }
+        this.stopCurrent = () => {
+          cut = true
+          window.speechSynthesis.cancel()
+        }
+        window.speechSynthesis.speak(utterance)
+      })
+    }
+
+    if (kind === 'fully') {
+      // Fully's speech has no events, so the end is estimated from the length.
+      return new Promise<boolean>((resolve) => {
+        const bridge = fullyBridge()
+        bridge?.textToSpeech?.(text)
+        started()
+        const timer = window.setTimeout(() => resolve(true), Math.max(900, (text.length * 70) / settings.tablet.rate))
+        this.stopCurrent = () => {
+          window.clearTimeout(timer)
+          bridge?.stopTextToSpeech?.()
+          resolve(false)
+        }
+      })
+    }
+
+    return Promise.reject(new Error('This browser has no built-in voice. Use the cloud voice.'))
+  }
+
+  /** A short tone, to check the speaker without any speech. */
+  async testTone(): Promise<void> {
+    const context = await this.audio()
+    const oscillator = context.createOscillator()
+    const gain = context.createGain()
+    oscillator.frequency.value = 523.25
+    gain.gain.setValueAtTime(0.0001, context.currentTime)
+    gain.gain.exponentialRampToValueAtTime(0.2, context.currentTime + 0.03)
+    gain.gain.exponentialRampToValueAtTime(0.0001, context.currentTime + 0.6)
+    oscillator.connect(gain).connect(context.destination)
+    oscillator.start()
+    oscillator.stop(context.currentTime + 0.65)
+  }
+
+  stop(): void {
+    this.generation += 1
+    const stop = this.stopCurrent
+    this.stopCurrent = null
+    stop?.()
+    this.onSpeaking(false)
+  }
+
+  /** Whether replies can start before the whole clip has arrived. */
+  streams(): boolean {
+    return canStreamVoice()
+  }
+
+  /** Stops everything and lets go of the audio hardware. */
+  dispose(): void {
+    this.stop()
+    this.clips.clear()
+    this.element?.removeAttribute('src')
+    this.element = null
+    void this.context?.close().catch(() => {})
+    this.context = null
+  }
+}
