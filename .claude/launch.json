@@ -26,6 +26,22 @@
       "port": 8787
     },
     {
+      "name": "worker-lab-local",
+      "runtimeExecutable": "npx",
+      "runtimeArgs": [
+        "wrangler",
+        "dev",
+        "--local",
+        "--config",
+        "worker/wrangler.toml",
+        "--port",
+        "8787",
+        "--var",
+        "PARENT_PIN:24681357"
+      ],
+      "port": 8787
+    },
+    {
       "name": "frontend",
       "runtimeExecutable": "npm",
       "runtimeArgs": [
