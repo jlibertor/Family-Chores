@@ -133,9 +133,13 @@ export const auraVoices = [
 
 export type AuraVoiceId = (typeof auraVoices)[number]["id"];
 
-/** Starting points for the audition: Benny eager, Pufferfish dry. */
+/**
+ * Starting points for the audition: Benny eager, Pufferfish dry. Benny's was
+ * chosen by ear on 2026-12-28 (helena). The page plays both fish pitched up,
+ * since they are small animals; see fishVoices.ts there, which must match.
+ */
 export const defaultFishVoices: Record<FishId, AuraVoiceId> = {
-  benny: "aries",
+  benny: "helena",
   pufferfish: "draco",
 };
 

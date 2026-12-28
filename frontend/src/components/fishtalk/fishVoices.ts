@@ -80,17 +80,29 @@ export type FishVoiceSettings = {
 
 export type VoiceSettings = Record<FishId, FishVoiceSettings>
 
-/** Benny quick and bright, Pufferfish slow and low. Starting points to tune by ear. */
+/**
+ * Starting points to tune by ear. Both fish are pitched well above a natural
+ * voice, because they are small animals and should sound it (Jeremy,
+ * 2026-12-28). Benny's cloud voice was picked by ear the same day: "helena"
+ * at 1.32, which lifts the pitch by about five semitones.
+ *
+ * The cloud slider moves speed and pitch together, so a high Pufferfish is
+ * also a quicker one; what keeps the two apart there is the voice itself
+ * (helena is light and raspy, draco a baritone). The tablet voice sets pitch
+ * and speed separately, so Pufferfish stays slow there.
+ *
+ * The cloud voice names must match defaultFishVoices in the Worker.
+ */
 export const defaultVoiceSettings: VoiceSettings = {
   benny: {
     engine: 'cloud',
-    tablet: { voiceURI: null, rate: 1.15, pitch: 1.4, volume: 1 },
-    cloud: { voice: 'aries', rate: 1.06, volume: 1 },
+    tablet: { voiceURI: null, rate: 1.15, pitch: 1.6, volume: 1 },
+    cloud: { voice: 'helena', rate: 1.32, volume: 1 },
   },
   pufferfish: {
     engine: 'cloud',
-    tablet: { voiceURI: null, rate: 0.88, pitch: 0.6, volume: 1 },
-    cloud: { voice: 'draco', rate: 0.96, volume: 1 },
+    tablet: { voiceURI: null, rate: 0.88, pitch: 1.3, volume: 1 },
+    cloud: { voice: 'draco', rate: 1.32, volume: 1 },
   },
 }
 

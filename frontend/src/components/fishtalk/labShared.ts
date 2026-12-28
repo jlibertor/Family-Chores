@@ -32,7 +32,8 @@ export type LabShared = {
 }
 
 export const storageKeys = {
-  voices: 'fishtalk.voices.v1',
+  // v2: the 2026-12-28 defaults (both fish pitched high) replace anything saved before them.
+  voices: 'fishtalk.voices.v2',
   faces: 'fishtalk.faces.v1',
   trial: 'fishtalk.trial.v1',
   thresholds: 'fishtalk.thresholds.v1',

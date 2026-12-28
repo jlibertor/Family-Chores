@@ -36,11 +36,18 @@ test('each fish has ten short lines that fit one cloud voice call', () => {
   assert.equal(otherFish('pufferfish'), 'benny')
 })
 
-test('the two fish start with different voices and opposite speeds', () => {
+test('both fish start pitched high, like small animals, and still differ from each other', () => {
   const { benny, pufferfish } = defaultVoiceSettings
+  // Well above a natural voice on both engines.
+  for (const fish of [benny, pufferfish]) {
+    assert.ok(fish.cloud.rate >= 1.25 && fish.cloud.rate <= rateRange.max, 'cloud pitch')
+    assert.ok(fish.tablet.pitch >= 1.25 && fish.tablet.pitch <= pitchRange.max, 'tablet pitch')
+  }
+  // Told apart by the voice itself on the cloud engine, and by pitch and pace on the tablet's.
   assert.notEqual(benny.cloud.voice, pufferfish.cloud.voice)
-  assert.ok(benny.cloud.rate > 1 && pufferfish.cloud.rate < 1)
-  assert.ok(benny.tablet.pitch > 1 && pufferfish.tablet.pitch < 1)
+  assert.ok(benny.tablet.pitch > pufferfish.tablet.pitch)
+  assert.ok(benny.tablet.rate > 1 && pufferfish.tablet.rate < 1)
+  assert.deepEqual([benny.cloud.voice, benny.cloud.rate], ['helena', 1.32])
 })
 
 test('a blind round is balanced, shuffled and free of long streaks', () => {
