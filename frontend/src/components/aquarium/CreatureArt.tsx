@@ -13,6 +13,9 @@ export const aquariumSpeciesIds = [
   'clam',
   'happy-jellyfish',
   'benny-fish',
+  'danio',
+  'lobster',
+  'pleco',
 ] as const
 
 export type AquariumSpeciesId = (typeof aquariumSpeciesIds)[number]
@@ -27,6 +30,9 @@ export const aquariumSpeciesLabels: Record<AquariumSpeciesId, string> = {
   clam: 'Clam',
   'happy-jellyfish': 'Happy Jellyfish',
   'benny-fish': 'Benny Fish',
+  danio: 'Danio',
+  lobster: 'Lobster',
+  pleco: 'Plecostomus',
 }
 
 const aquariumSpeciesSet = new Set<string>(aquariumSpeciesIds)
@@ -132,6 +138,12 @@ export function CreatureArt({ speciesId, mood }: CreatureArtProps) {
       return <HappyJellyfish mood={mood} />
     case 'benny-fish':
       return <BennyFish mood={mood} />
+    case 'danio':
+      return <Danio mood={mood} />
+    case 'lobster':
+      return <Lobster mood={mood} />
+    case 'pleco':
+      return <Pleco mood={mood} />
     default:
       return <UnknownCreature />
   }
@@ -257,10 +269,14 @@ function Crab({ mood }: { mood: AquariumMood }) {
       <path d="M43 84 C34 91 27 98 22 107 M52 89 C47 98 44 106 43 114 M85 84 C94 91 101 98 106 107 M76 89 C81 98 84 106 85 114" fill="none" stroke={outline} strokeLinecap="round" strokeWidth="7.2" />
       <path d="M43 84 C34 91 27 98 22 107 M52 89 C47 98 44 106 43 114 M85 84 C94 91 101 98 106 107 M76 89 C81 98 84 106 85 114" fill="none" stroke="#e75462" strokeLinecap="round" strokeWidth="3.6" />
 
+      <g className="crab-claw crab-claw-left">
       <path d="M40 58 C29 55 22 48 19 39" fill="none" stroke={outline} strokeLinecap="round" strokeWidth="8" />
-      <path d="M88 58 C99 55 106 48 109 39" fill="none" stroke={outline} strokeLinecap="round" strokeWidth="8" />
       <path d="M25 17 C12 17 6 29 12 41 C18 51 32 50 38 40 C30 39 26 35 25 29 C31 31 36 28 39 22 C35 18 30 17 25 17 Z" fill={`url(#${id}-fin)`} stroke={outline} strokeLinejoin="round" strokeWidth="3.8" />
+      </g>
+      <g className="crab-claw crab-claw-right">
+      <path d="M88 58 C99 55 106 48 109 39" fill="none" stroke={outline} strokeLinecap="round" strokeWidth="8" />
       <path d="M103 17 C116 17 122 29 116 41 C110 51 96 50 90 40 C98 39 102 35 103 29 C97 31 92 28 89 22 C93 18 98 17 103 17 Z" fill={`url(#${id}-fin)`} stroke={outline} strokeLinejoin="round" strokeWidth="3.8" />
+      </g>
 
       <path d="M28 68 C29 48 45 38 64 38 C83 38 99 48 100 68 C101 88 86 99 64 99 C42 99 27 88 28 68 Z" fill={`url(#${id}-body)`} stroke={outline} strokeWidth="3.8" />
       <path d="M31 77 C41 94 68 102 91 89 C84 97 73 100 62 99 C45 98 34 90 31 77 Z" fill={`url(#${id}-shadow)`} opacity="0.7" />
@@ -355,10 +371,6 @@ function Clam({ mood }: { mood: AquariumMood }) {
   return (
     <svg viewBox="0 0 128 128" role="img" aria-hidden="true">
       <CreatureDefs id={id} palette={palette} />
-      <path d="M18 70 C21 42 40 24 64 24 C88 24 107 42 110 70 C92 66 36 66 18 70 Z" fill={`url(#${id}-body)`} stroke={outline} strokeLinejoin="round" strokeWidth="3.8" />
-      <path d="M24 65 C31 43 45 32 62 29 C48 39 43 52 43 67 Z" fill={`url(#${id}-glow)`} opacity="0.72" />
-      <path d="M64 27 L64 66 M43 32 C49 44 52 55 53 67 M85 32 C79 44 76 55 75 67 M27 47 C39 52 45 59 47 68 M101 47 C89 52 83 59 81 68" fill="none" stroke="#7d65ad" strokeLinecap="round" strokeWidth="2.5" opacity="0.58" />
-
       <path d="M20 72 C29 62 42 57 64 57 C86 57 99 62 108 72 C101 91 85 103 64 103 C43 103 27 91 20 72 Z" fill="#f7d8e8" stroke={outline} strokeLinejoin="round" strokeWidth="3.8" />
       <ellipse cx="64" cy="74" rx="32" ry="18" fill={`url(#${id}-fin)`} stroke="#7e567d" strokeWidth="2.4" />
       <path d="M22 78 C31 99 48 108 68 106 C86 104 100 94 106 77 C99 94 83 101 64 101 C44 101 30 92 22 78 Z" fill={`url(#${id}-shadow)`} opacity="0.62" />
@@ -367,6 +379,13 @@ function Clam({ mood }: { mood: AquariumMood }) {
       <ellipse cx="60" cy="64" rx="4" ry="2.2" fill="white" opacity="0.82" />
 
       <MoodFace mood={mood} x={64} y={71} scale={0.63} eyeSpacing={10.5} />
+
+      {/* The lid is drawn last so it can snap shut over the face (.clam-lid, tap moves). */}
+      <g className="clam-lid">
+        <path d="M18 70 C21 42 40 24 64 24 C88 24 107 42 110 70 C92 66 36 66 18 70 Z" fill={`url(#${id}-body)`} stroke={outline} strokeLinejoin="round" strokeWidth="3.8" />
+        <path d="M24 65 C31 43 45 32 62 29 C48 39 43 52 43 67 Z" fill={`url(#${id}-glow)`} opacity="0.72" />
+        <path d="M64 27 L64 66 M43 32 C49 44 52 55 53 67 M85 32 C79 44 76 55 75 67 M27 47 C39 52 45 59 47 68 M101 47 C89 52 83 59 81 68" fill="none" stroke="#7d65ad" strokeLinecap="round" strokeWidth="2.5" opacity="0.58" />
+      </g>
     </svg>
   )
 }
@@ -491,6 +510,168 @@ function BennyFish({ mood }: { mood: AquariumMood }) {
       <path d="M45 43 C55 35 67 33 76 35" fill="none" stroke="#aab4b8" strokeLinecap="round" strokeWidth="3" opacity="0.48" />
 
       <BennyFace mood={mood} />
+    </svg>
+  )
+}
+
+// Danio and Lobster (2026-08-16) were designed from a ten-year-old's drawings:
+// keep the chunky head, bold stripe and forked tail on the danio, and the big
+// forward pincers, swept-back antennae and dark tail fan on the lobster.
+function Danio({ mood }: { mood: AquariumMood }) {
+  const id = useSvgId('danio')
+  const palette: CreaturePalette = {
+    light: '#eaf6ff',
+    base: '#9fd3ef',
+    shadow: '#4f8fbf',
+    deep: '#274c73',
+    accent: '#ffd36b',
+  }
+
+  return (
+    <svg viewBox="0 0 128 128" role="img" aria-hidden="true">
+      <CreatureDefs id={id} palette={palette} />
+      <path d="M30 64 C22 50 12 42 4 42 C8 54 12 60 19 64 C12 68 8 76 4 88 C13 86 22 78 31 68 Z" fill={`url(#${id}-fin)`} stroke={outline} strokeLinejoin="round" strokeWidth="3.6" />
+      <path d="M52 44 C56 26 70 18 88 24 C82 34 70 44 58 48 Z" fill={`url(#${id}-fin)`} stroke={outline} strokeLinejoin="round" strokeWidth="3.4" />
+      <path d="M60 40 L64 30 M67 38 L73 28 M74 37 L80 29" fill="none" stroke={outline} strokeWidth="1.8" strokeLinecap="round" opacity="0.6" />
+      <path d="M64 84 C58 94 50 97 43 94 C48 86 55 82 64 80 Z" fill={`url(#${id}-fin)`} stroke={outline} strokeLinejoin="round" strokeWidth="3.2" />
+
+      <path d="M28 64 C34 47 56 38 84 38 C104 38 118 48 121 62 C122 76 108 88 84 90 C56 92 34 82 28 64 Z" fill={`url(#${id}-body)`} stroke={outline} strokeLinejoin="round" strokeWidth="3.8" />
+      <path d="M34 72 C50 90 82 97 110 80 C102 92 86 96 70 95 C50 92 39 84 34 72 Z" fill={`url(#${id}-shadow)`} opacity="0.6" />
+      <path d="M42 48 C57 36 80 34 98 40 C78 39 59 44 46 56 Z" fill={`url(#${id}-glow)`} opacity="0.72" />
+
+      <path d="M36 56 C55 50 78 49 100 52" fill="none" stroke="#2f6aa1" strokeWidth="4.2" strokeLinecap="round" opacity="0.85" />
+      <path d="M32 66 C55 62 80 62 106 66" fill="none" stroke="#2f6aa1" strokeWidth="4.6" strokeLinecap="round" opacity="0.9" />
+      <path d="M36 77 C55 80 78 82 100 80" fill="none" stroke="#2f6aa1" strokeWidth="4" strokeLinecap="round" opacity="0.8" />
+      <path d="M36 61 C55 57 78 56 102 59" fill="none" stroke="#ffe9a8" strokeWidth="2.2" strokeLinecap="round" opacity="0.8" />
+      <path d="M34 72 C55 72 78 73 104 74" fill="none" stroke="#ffe9a8" strokeWidth="2.2" strokeLinecap="round" opacity="0.75" />
+
+      <path d="M96 46 C92 56 92 70 96 82" fill="none" stroke={outline} strokeWidth="2.4" strokeLinecap="round" opacity="0.5" />
+      <path d="M84 70 C76 74 72 82 78 88 C86 84 90 78 84 70 Z" fill={`url(#${id}-fin)`} stroke={outline} strokeLinejoin="round" strokeWidth="2.9" />
+      <path d="M118 70 C122 74 124 78 122 82" fill="none" stroke={outline} strokeWidth="2.2" strokeLinecap="round" />
+
+      <MoodFace mood={mood} x={103} y={60} scale={0.62} eyeSpacing={10.5} />
+    </svg>
+  )
+}
+
+function Lobster({ mood }: { mood: AquariumMood }) {
+  const id = useSvgId('lobster')
+  const palette: CreaturePalette = {
+    light: '#ff9d7a',
+    base: '#e8532f',
+    shadow: '#b23520',
+    deep: '#6f1d13',
+    accent: '#ffb48f',
+  }
+
+  return (
+    <svg viewBox="0 0 128 128" role="img" aria-hidden="true">
+      <CreatureDefs id={id} palette={palette} />
+      <path d="M84 44 C70 22 44 18 24 30" fill="none" stroke={outline} strokeWidth="3" strokeLinecap="round" />
+      <path d="M88 40 C82 18 60 8 40 14" fill="none" stroke={outline} strokeWidth="3" strokeLinecap="round" />
+      <path d="M84 44 C70 22 44 18 24 30" fill="none" stroke="#ff9d7a" strokeWidth="1.2" strokeLinecap="round" opacity="0.8" />
+      <path d="M88 40 C82 18 60 8 40 14" fill="none" stroke="#ff9d7a" strokeWidth="1.2" strokeLinecap="round" opacity="0.8" />
+
+      <path d="M30 62 C20 52 12 50 4 54 C9 60 12 64 18 66 C11 70 8 76 6 84 C15 82 22 78 30 72 Z" fill={`url(#${id}-fin)`} stroke={outline} strokeLinejoin="round" strokeWidth="3.4" />
+      <path d="M12 60 L26 66 M10 76 L26 70" fill="none" stroke={outline} strokeWidth="1.6" opacity="0.5" />
+      <path d="M28 60 C36 54 46 54 54 58 L54 78 C46 82 36 82 28 76 Z" fill={`url(#${id}-body)`} stroke={outline} strokeLinejoin="round" strokeWidth="3.4" />
+      <path d="M36 58 L36 79 M44 56 L44 81" fill="none" stroke={outline} strokeWidth="2.2" opacity="0.55" />
+
+      <path d="M62 84 C58 94 52 100 46 104 M72 86 C70 96 66 103 60 108 M84 86 C84 96 82 104 78 110" fill="none" stroke={outline} strokeWidth="3.2" strokeLinecap="round" />
+      <path d="M62 84 C58 94 52 100 46 104 M72 86 C70 96 66 103 60 108 M84 86 C84 96 82 104 78 110" fill="none" stroke="#e8532f" strokeWidth="1.4" strokeLinecap="round" />
+
+      <path d="M50 56 C56 40 74 33 92 36 C108 39 116 52 112 68 C108 84 92 92 74 90 C58 88 46 76 50 56 Z" fill={`url(#${id}-body)`} stroke={outline} strokeLinejoin="round" strokeWidth="3.8" />
+      <path d="M56 70 C68 88 92 94 110 78 C104 88 90 92 76 90 C64 88 58 80 56 70 Z" fill={`url(#${id}-shadow)`} opacity="0.62" />
+      <path d="M60 50 C72 40 90 39 104 46 C88 44 72 48 64 58 Z" fill={`url(#${id}-glow)`} opacity="0.7" />
+
+      <g className="lobster-claw lobster-claw-big">
+      <path d="M96 50 C98 44 102 40 108 38" fill="none" stroke={outline} strokeWidth="7" strokeLinecap="round" />
+      <path d="M96 50 C98 44 102 40 108 38" fill="none" stroke="#e8532f" strokeWidth="3.6" strokeLinecap="round" />
+      <path d="M104 40 C104 28 112 20 120 22 C127 24 128 32 124 36 L114 40 L125 44 C129 50 124 58 116 58 C108 58 103 50 104 40 Z" fill={`url(#${id}-body)`} stroke={outline} strokeLinejoin="round" strokeWidth="3.6" />
+      <path d="M110 30 C114 27 119 27 122 30" fill="none" stroke="#ff9d7a" strokeWidth="2" strokeLinecap="round" opacity="0.8" />
+      </g>
+      <g className="lobster-claw lobster-claw-small">
+      <path d="M98 72 C100 76 104 80 108 82" fill="none" stroke={outline} strokeWidth="6.5" strokeLinecap="round" />
+      <path d="M98 72 C100 76 104 80 108 82" fill="none" stroke="#e8532f" strokeWidth="3.2" strokeLinecap="round" />
+      <path d="M104 78 C104 70 110 64 116 66 C121 68 122 74 118 78 L110 80 L118 84 C121 89 116 96 110 95 C104 94 103 86 104 78 Z" fill={`url(#${id}-body)`} stroke={outline} strokeLinejoin="round" strokeWidth="3.2" />
+      </g>
+
+      <MoodFace mood={mood} x={90} y={60} scale={0.62} eyeSpacing={10} />
+    </svg>
+  )
+}
+
+// The plecostomus (2026-10-16, Jeremy): one per tank, lives on the glass. This
+// is him seen THROUGH the glass — belly towards us, the sucker mouth in the
+// middle of his face, pectoral fins splayed, tail at the bottom. The mouth
+// group rasps in CSS (.pleco-mouth); the tail and fins wag while swimming.
+function Pleco({ mood }: { mood: AquariumMood }) {
+  const id = useSvgId('pleco')
+  const palette: CreaturePalette = {
+    light: '#c9b784',
+    base: '#8b6f3e',
+    shadow: '#5a4423',
+    deep: '#3a2a14',
+    accent: '#e8d8a8',
+  }
+  const spots = [
+    [30, 54], [24, 64], [34, 72], [104, 56], [98, 66], [94, 76], [22, 80], [106, 82],
+    [40, 24], [88, 24], [54, 106], [74, 106], [64, 114], [46, 40], [82, 40],
+  ] as const
+  const lids = mood === 'hungry' || mood === 'very_hungry' || mood === 'sad'
+
+  return (
+    <svg viewBox="0 0 128 128" role="img" aria-hidden="true">
+      <CreatureDefs id={id} palette={palette} />
+
+      {/* Tail fan, bottom. */}
+      <g className="pleco-tail">
+        <path d="M52 96 C44 104 38 112 36 122 C50 118 58 116 64 116 C70 116 78 118 92 122 C90 112 84 104 76 96 Z" fill={`url(#${id}-shadow)`} stroke={outline} strokeLinejoin="round" strokeWidth="3.4" />
+        <path d="M48 104 L44 118 M64 100 L64 115 M80 104 L84 118" fill="none" stroke={palette.deep} strokeLinecap="round" strokeWidth="1.8" opacity="0.6" />
+      </g>
+
+      {/* Pectoral fins, splayed on the glass. */}
+      <g className="pleco-fin pleco-fin-left">
+        <path d="M40 44 C26 44 12 52 6 66 C14 72 26 74 40 70 Z" fill={`url(#${id}-fin)`} stroke={outline} strokeLinejoin="round" strokeWidth="3.2" />
+        <path d="M36 50 L14 60 M38 58 L16 67" fill="none" stroke={palette.deep} strokeLinecap="round" strokeWidth="1.6" opacity="0.5" />
+      </g>
+      <g className="pleco-fin pleco-fin-right">
+        <path d="M88 44 C102 44 116 52 122 66 C114 72 102 74 88 70 Z" fill={`url(#${id}-fin)`} stroke={outline} strokeLinejoin="round" strokeWidth="3.2" />
+        <path d="M92 50 L114 60 M90 58 L112 67" fill="none" stroke={palette.deep} strokeLinecap="round" strokeWidth="1.6" opacity="0.5" />
+      </g>
+      {/* Pelvic fins, smaller, lower down. */}
+      <path d="M46 80 C36 82 26 88 22 96 C32 96 42 94 50 90 Z M82 80 C92 82 102 88 106 96 C96 96 86 94 78 90 Z" fill={`url(#${id}-fin)`} stroke={outline} strokeLinejoin="round" strokeWidth="3" />
+
+      {/* Body: dark mottled flanks curving away, pale belly facing us. */}
+      <path d="M64 8 C84 8 96 22 98 40 C100 60 92 82 84 98 C78 108 50 108 44 98 C36 82 28 60 30 40 C32 22 44 8 64 8 Z" fill={`url(#${id}-body)`} stroke={outline} strokeLinejoin="round" strokeWidth="3.8" />
+      <path d="M64 20 C76 20 84 30 85 44 C86 62 80 84 74 98 C70 104 58 104 54 98 C48 84 42 62 43 44 C44 30 52 20 64 20 Z" fill="#e9dfbf" opacity="0.92" />
+      <path d="M50 60 C56 56 72 56 78 60 M50 72 C56 68 72 68 78 72 M52 84 C57 80 71 80 76 84" fill="none" stroke="#c9b784" strokeLinecap="round" strokeWidth="2" opacity="0.7" />
+      <path d="M44 24 C50 14 78 14 84 24 C74 20 54 20 44 24 Z" fill={`url(#${id}-glow)`} opacity="0.75" />
+
+      {/* Spots: a common pleco is covered in them. */}
+      <g fill={palette.accent} opacity="0.85">
+        {spots.map(([cx, cy]) => <circle key={`${cx}-${cy}`} cx={cx} cy={cy} r="2.4" />)}
+      </g>
+
+      {/* Eyes peeking over the top of the head. */}
+      <g className="creature-eyes">
+        <circle cx="46" cy="18" r="6.5" fill="#fff8e7" stroke={outline} strokeWidth="2.6" />
+        <circle cx="82" cy="18" r="6.5" fill="#fff8e7" stroke={outline} strokeWidth="2.6" />
+        <circle cx="47" cy="19" r="3" fill={outline} />
+        <circle cx="81" cy="19" r="3" fill={outline} />
+        {lids && <path d="M40 15 Q46 11 52 15 M76 15 Q82 11 88 15" fill="none" stroke={outline} strokeLinecap="round" strokeWidth="2.4" />}
+      </g>
+      <path d="M58 30 C60 28 62 28 63 30 M65 30 C66 28 68 28 70 30" fill="none" stroke={outline} strokeLinecap="round" strokeWidth="1.8" opacity="0.55" />
+
+      {/* THE sucker: lips pressed to the glass, rasping. */}
+      <g className="pleco-mouth">
+        <ellipse cx="64" cy="42" rx="17" ry="12.5" fill="#d9a98a" stroke={outline} strokeWidth="3.2" />
+        <ellipse cx="64" cy="42" rx="11" ry="7.5" fill="#6b3a35" stroke="#4a2622" strokeWidth="1.4" />
+        <ellipse cx="64" cy="43.5" rx="6" ry="3.4" fill="#3a1b19" />
+        <path d="M50 38 C54 36 58 35 64 35 C70 35 74 36 78 38 M50 46 C54 48 58 49 64 49 C70 49 74 48 78 46" fill="none" stroke="#b97f66" strokeLinecap="round" strokeWidth="1.6" opacity="0.8" />
+        <path d="M54 37 L53 34 M58 35 L57.5 32 M64 34.5 L64 31.5 M70 35 L70.5 32 M74 37 L75 34 M54 47 L53 50 M58 49 L57.5 52 M64 49.5 L64 52.5 M70 49 L70.5 52 M74 47 L75 50" fill="none" stroke="#d9a98a" strokeLinecap="round" strokeWidth="1.4" opacity="0.7" />
+        <ellipse cx="58" cy="38.5" rx="3" ry="1.6" fill="white" opacity="0.55" />
+      </g>
     </svg>
   )
 }

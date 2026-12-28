@@ -1126,10 +1126,52 @@ button:focus-visible {
 }
 
 .surprise-disco-pearl,
+.surprise-gold-coin,
 .surprise-old-boot {
   transform-box: fill-box;
   transform-origin: center;
   animation: aquarium-prize-pop 9.5s ease-in-out forwards;
+}
+
+/* The doubloon (2026-09-04): the middle tier between pearl and boot. */
+.surprise-coin-glow {
+  fill: rgb(253 224 71 / 0.55);
+  filter: blur(6px);
+  animation: aquarium-pearl-glow 900ms ease-in-out infinite alternate;
+}
+
+.surprise-coin-face {
+  fill: #f59e0b;
+  stroke: #92400e;
+  stroke-width: 4;
+}
+
+.surprise-coin-inner {
+  fill: #fbbf24;
+  stroke: #d97706;
+  stroke-width: 2;
+}
+
+.surprise-coin-mark,
+.surprise-coin-ray,
+.surprise-coin-glint {
+  fill: none;
+  stroke-linecap: round;
+  stroke-width: 3;
+}
+
+.surprise-coin-mark {
+  stroke: #92400e;
+  stroke-width: 2.5;
+}
+
+.surprise-coin-ray {
+  stroke: #fde68a;
+}
+
+.surprise-coin-glint {
+  stroke: #fffbeb;
+  stroke-width: 4;
 }
 
 .surprise-pearl-glow {
@@ -1296,7 +1338,7 @@ button:focus-visible {
   animation-delay: -1.3s;
 }
 
-.aquarium-egg span {
+.aquarium-egg-seam {
   position: absolute;
   right: 18%;
   bottom: 24%;
@@ -1304,6 +1346,50 @@ button:focus-visible {
   height: 3px;
   border-radius: 999px;
   background: rgb(88 28 135 / 0.22);
+}
+
+/* The occupant is visible through the shell, so the tank tells you who is
+   coming before the countdown does. */
+.aquarium-egg-occupant {
+  position: absolute;
+  inset: 16% 14% 22%;
+  display: grid;
+  place-items: center;
+  opacity: 0.62;
+  filter: saturate(0.7);
+  animation: egg-occupant-stir 4.2s ease-in-out infinite;
+}
+
+.aquarium-egg-occupant svg {
+  width: 100%;
+  height: 100%;
+}
+
+.aquarium-egg-tag {
+  position: absolute;
+  top: -22px;
+  left: 50%;
+  padding: 2px 8px;
+  transform: translateX(-50%);
+  border: 1px solid rgb(255 255 255 / 0.7);
+  border-radius: 999px;
+  background: rgb(255 255 255 / 0.86);
+  color: #6b21a8;
+  font-size: 0.72rem;
+  font-weight: 800;
+  white-space: nowrap;
+  box-shadow: 0 4px 10px rgb(15 23 42 / 0.14);
+}
+
+@keyframes egg-occupant-stir {
+  0%,
+  100% {
+    transform: rotate(-4deg) scale(0.96);
+  }
+
+  50% {
+    transform: rotate(5deg) scale(1);
+  }
 }
 
 .aquarium-status-strip {
@@ -1442,6 +1528,168 @@ button:focus-visible {
 .aquarium-card-heading > strong {
   color: #0f766e;
   font-size: 1.35rem;
+}
+
+.aquarium-egg-watch-list {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.aquarium-egg-watch {
+  display: grid;
+  grid-template-columns: 46px minmax(0, 1fr);
+  gap: 10px;
+  align-items: center;
+}
+
+.aquarium-egg-watch-art {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 46px;
+  height: 56px;
+  border-radius: 50% 50% 44% 44%;
+  background:
+    radial-gradient(circle at 36% 28%, rgb(255 255 255 / 0.78), transparent 24%),
+    linear-gradient(150deg, #fef3c7, #f9a8d4 58%, #c084fc);
+  box-shadow: inset -5px -7px 0 rgb(88 28 135 / 0.12);
+  animation: egg-wiggle 4.2s ease-in-out infinite;
+}
+
+.aquarium-egg-watch-occupant {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  opacity: 0.7;
+}
+
+.aquarium-egg-watch-occupant svg {
+  width: 100%;
+  height: 100%;
+}
+
+.aquarium-egg-watch-body {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+}
+
+.aquarium-egg-watch-species {
+  color: #6b21a8;
+  font-size: 0.94rem;
+  letter-spacing: 0.01em;
+}
+
+.aquarium-egg-watch-countdown {
+  color: #0f172a;
+  font-size: 1.4rem;
+  font-weight: 850;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.1;
+}
+
+.aquarium-egg-watch-detail,
+.aquarium-egg-watch-note {
+  margin: 0;
+  color: #475569;
+  font-size: 0.8rem;
+  font-weight: 700;
+}
+
+.aquarium-egg-watch-note {
+  color: #64748b;
+  font-size: 0.74rem;
+}
+
+/* The "why it holds" line: quiet, but it answers the question a parent asks
+   when the countdown seems stuck on "about a day". */
+.aquarium-egg-watch-why {
+  margin-top: 2px;
+  color: #7c3aed;
+  font-size: 0.72rem;
+  font-weight: 700;
+  line-height: 1.3;
+}
+
+/* Hatching hour: the countdown is now seconds, so let it shout a little. */
+.aquarium-egg-watch-window .aquarium-egg-watch-countdown,
+.aquarium-egg-watch-hatching .aquarium-egg-watch-countdown {
+  color: #be123c;
+}
+
+/* The last five minutes escalate: amber glow at five, red pulse at one, a
+   full-on shake for the final ten seconds, then confetti. */
+.aquarium-egg-watch-drama-soon .aquarium-egg-watch-countdown {
+  color: #b45309;
+  text-shadow: 0 0 14px rgb(251 191 36 / 0.55);
+}
+
+.aquarium-egg-watch-drama-soon .aquarium-egg-watch-art {
+  box-shadow:
+    inset -5px -7px 0 rgb(88 28 135 / 0.12),
+    0 0 0 4px rgb(251 191 36 / 0.3),
+    0 0 18px rgb(251 191 36 / 0.45);
+}
+
+.aquarium-egg-watch-drama-imminent .aquarium-egg-watch-countdown,
+.aquarium-egg-watch-drama-final .aquarium-egg-watch-countdown {
+  color: #be123c;
+  animation: egg-watch-pulse 1s ease-in-out infinite;
+}
+
+.aquarium-egg-watch-drama-final .aquarium-egg-watch-countdown {
+  font-size: 1.7rem;
+  animation-duration: 0.5s;
+}
+
+.aquarium-egg-watch-drama-imminent .aquarium-egg-watch-art { animation-duration: 0.9s; }
+.aquarium-egg-watch-drama-final .aquarium-egg-watch-art { animation: hatch-egg-shake 0.28s ease-in-out infinite; }
+
+.aquarium-egg-watch-celebrating .aquarium-egg-watch-countdown {
+  font-size: 1.6rem;
+  animation: egg-watch-pulse 0.8s ease-in-out infinite;
+}
+
+.aquarium-egg-watch-celebrating .aquarium-egg-watch-art {
+  background:
+    radial-gradient(circle at 36% 28%, rgb(255 255 255 / 0.9), transparent 26%),
+    linear-gradient(150deg, #fef9c3, #fde68a 58%, #fbbf24);
+  box-shadow: 0 0 0 4px rgb(253 224 71 / 0.45), 0 0 24px rgb(253 224 71 / 0.7);
+  animation: none;
+}
+
+@keyframes egg-watch-pulse {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.08); }
+}
+
+.aquarium-egg-sound {
+  padding: 4px 10px;
+  border: 1px solid rgb(107 33 168 / 0.25);
+  border-radius: 999px;
+  background: rgb(243 232 255 / 0.8);
+  color: #6b21a8;
+  font-size: 0.74rem;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.aquarium-egg-sound.is-off {
+  border-color: rgb(100 116 139 / 0.3);
+  background: rgb(241 245 249 / 0.9);
+  color: #64748b;
+}
+
+.aquarium-egg-watch-window .aquarium-egg-watch-art,
+.aquarium-egg-watch-hatching .aquarium-egg-watch-art {
+  animation-duration: 0.9s;
+  box-shadow:
+    inset -5px -7px 0 rgb(88 28 135 / 0.12),
+    0 0 0 4px rgb(251 113 133 / 0.24);
 }
 
 .aquarium-food-meter {
@@ -2577,7 +2825,10 @@ button:focus-visible {
   .benny-tail,
   .benny-ear,
   .aquarium-creature-crab svg,
-  .aquarium-egg {
+  .aquarium-egg,
+  .aquarium-egg-occupant,
+  .aquarium-egg-watch-art,
+  .aquarium-egg-watch-countdown {
     animation-duration: 1ms;
   }
 
@@ -2586,8 +2837,10 @@ button:focus-visible {
   .aquarium-tank-surprise,
   .surprise-chest-lid,
   .surprise-disco-pearl,
+  .surprise-gold-coin,
   .surprise-old-boot,
   .surprise-pearl-glow,
+  .surprise-coin-glow,
   .aquarium-fish-hook.catching .fish-hook-art {
     animation: none;
   }
@@ -2607,6 +2860,7 @@ button:focus-visible {
   }
 
   .surprise-disco-pearl,
+  .surprise-gold-coin,
   .surprise-old-boot {
     opacity: 1;
     transform: translateY(-39px);
@@ -2887,6 +3141,11 @@ button:focus-visible {
   padding-left: 10px;
 }
 
+.cat-paw-booking {
+  display: grid;
+  gap: 12px;
+}
+
 .activity-feed {
   display: grid;
   gap: 10px;
@@ -3041,15 +3300,11 @@ button:focus-visible {
   .chore-grid-header,
   .chore-grid-row {
     grid-template-columns:
-      minmax(88px, 1.2fr)
-      minmax(120px, 1.5fr)
-      minmax(78px, 0.8fr)
-      minmax(88px, 0.9fr)
-      minmax(60px, 0.55fr)
-      minmax(66px, 0.6fr)
-      minmax(70px, 0.65fr)
+      minmax(120px, 1.4fr)
+      minmax(160px, 2fr)
+      minmax(70px, 0.6fr)
       minmax(52px, 0.5fr)
-      minmax(74px, 0.7fr);
+      minmax(120px, 0.9fr);
     align-items: center;
   }
 
@@ -3903,5 +4158,1397 @@ button:focus-visible {
   .aquarium-feeder-exit {
     animation-duration: 1ms;
     animation-delay: 0s;
+  }
+}
+
+/* ---------------------------------------------------------------------------
+   Mermaid drive-by: a rare visitor who crosses the tank when it's well fed.
+   The tick loop drives position/size/facing inline; CSS owns the idle sway,
+   the fade at the tank edges, and the wave. */
+
+.aquarium-mermaid {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 4;
+  width: 150px;
+  height: 150px;
+  pointer-events: none;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 700ms ease;
+  filter:
+    drop-shadow(0 12px 9px rgb(8 47 73 / 0.24))
+    drop-shadow(0 2px 1px rgb(255 255 255 / 0.12));
+  will-change: transform;
+  touch-action: manipulation;
+}
+
+.aquarium-mermaid.visiting {
+  pointer-events: auto;
+  opacity: 1;
+}
+
+.aquarium-mermaid svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  transform-origin: center;
+}
+
+.mermaid-tail {
+  transform-origin: 60px 66px;
+  animation: mermaid-tail-sway 1.6s ease-in-out infinite;
+}
+
+.mermaid-hair {
+  transform-origin: 130px 52px;
+  animation: mermaid-hair-drift 2.4s ease-in-out infinite;
+}
+
+.mermaid-arm {
+  transform-origin: 140px 70px;
+}
+
+.aquarium-mermaid.waving .mermaid-arm {
+  animation: mermaid-wave 0.6s ease-in-out 3;
+}
+
+@keyframes mermaid-tail-sway {
+  0%, 100% { transform: rotate(-7deg); }
+  50% { transform: rotate(9deg); }
+}
+
+@keyframes mermaid-hair-drift {
+  0%, 100% { transform: rotate(-3deg) translateY(0); }
+  50% { transform: rotate(4deg) translateY(-2px); }
+}
+
+@keyframes mermaid-wave {
+  0%, 100% { transform: rotate(0deg); }
+  35% { transform: rotate(-24deg); }
+  70% { transform: rotate(14deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mermaid-tail,
+  .mermaid-hair,
+  .aquarium-mermaid.waving .mermaid-arm {
+    animation: none;
+  }
+
+  .aquarium-mermaid {
+    transition-duration: 1ms;
+  }
+}
+
+/* ---------------------------------------------------------------------------
+   Sheldon the Window Washer (tank event V6). Algae smudges sit on the inside
+   of the glass above the fish (z 6) and below Sheldon (z 7) and the feed
+   notice (z 9). Only the smudges take pointer events; the layer itself is
+   transparent to taps. The tick loop drives Sheldon's position/facing and the
+   scrubbing / tipping / talking classes; CSS owns the wiggles. */
+
+.aquarium-algae {
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.aquarium-algae-smudge {
+  position: absolute;
+  z-index: 1;
+  display: block;
+  aspect-ratio: 84 / 72;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  pointer-events: auto;
+  cursor: pointer;
+  opacity: 0.86;
+  transform: translate(-50%, -50%) rotate(var(--algae-rotation, 0deg));
+  transform-origin: center;
+  transition: opacity 400ms ease, transform 400ms ease;
+  filter: blur(0.4px) drop-shadow(0 1px 2px rgb(20 83 45 / 0.25));
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  animation: aquarium-algae-grow 900ms ease-out both;
+}
+
+.aquarium-algae-smudge:focus-visible {
+  outline: 3px solid rgb(255 255 255 / 0.85);
+  outline-offset: 2px;
+  border-radius: 40%;
+}
+
+.aquarium-algae-smudge svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.algae-blob {
+  fill: rgb(74 222 128 / 0.42);
+  stroke: rgb(22 101 52 / 0.32);
+  stroke-width: 2;
+  stroke-linejoin: round;
+}
+
+.algae-blob-core {
+  fill: rgb(34 197 94 / 0.38);
+}
+
+.algae-fleck {
+  fill: rgb(20 83 45 / 0.34);
+}
+
+.aquarium-algae-smudge.scrubbing {
+  animation: aquarium-algae-scrub 320ms ease-in-out infinite;
+}
+
+.aquarium-algae-smudge.fading {
+  pointer-events: none;
+  animation: aquarium-algae-wipe 400ms ease forwards;
+}
+
+@keyframes aquarium-algae-wipe {
+  0% {
+    opacity: 0.86;
+    transform: translate(-50%, -50%) rotate(var(--algae-rotation, 0deg)) scale(1);
+  }
+
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -50%) rotate(var(--algae-rotation, 0deg)) scale(0.72);
+  }
+}
+
+@keyframes aquarium-algae-grow {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -50%) rotate(var(--algae-rotation, 0deg)) scale(0.4);
+  }
+
+  100% {
+    opacity: 0.86;
+    transform: translate(-50%, -50%) rotate(var(--algae-rotation, 0deg)) scale(1);
+  }
+}
+
+@keyframes aquarium-algae-scrub {
+  0%, 100% { transform: translate(-50%, -50%) rotate(var(--algae-rotation, 0deg)) translateX(-4%); }
+  50% { transform: translate(-50%, -50%) rotate(var(--algae-rotation, 0deg)) translateX(4%); }
+}
+
+.aquarium-sheldon {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 7;
+  width: 96px;
+  height: 96px;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 500ms ease;
+  filter:
+    drop-shadow(0 8px 7px rgb(8 47 73 / 0.26))
+    drop-shadow(0 1px 1px rgb(255 255 255 / 0.14));
+  will-change: transform;
+}
+
+.aquarium-sheldon.visiting {
+  opacity: 1;
+  pointer-events: auto;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.aquarium-sheldon svg.sheldon-svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  transform-origin: center;
+}
+
+.sheldon-body {
+  transform-origin: 90px 104px;
+  animation: sheldon-crawl 1.4s ease-in-out infinite;
+}
+
+.sheldon-head {
+  transform-origin: 118px 70px;
+  animation: sheldon-peek 2.6s ease-in-out infinite;
+}
+
+.sheldon-bucket {
+  transform-origin: 32px 84px;
+  animation: sheldon-bucket-swing 1.4s ease-in-out infinite;
+}
+
+.sheldon-squeegee {
+  transform-origin: 112px 78px;
+}
+
+.aquarium-sheldon.scrubbing .sheldon-squeegee {
+  animation: sheldon-scrub 320ms ease-in-out infinite;
+}
+
+.aquarium-sheldon.scrubbing .sheldon-body,
+.aquarium-sheldon.tipping .sheldon-body {
+  animation: none;
+}
+
+.aquarium-sheldon.tipping .sheldon-shell {
+  transform-origin: 76px 92px;
+  animation: sheldon-tip 1.6s ease-in-out 1;
+}
+
+.aquarium-sheldon-speech {
+  position: absolute;
+  top: -22%;
+  left: 62%;
+  padding: 3px 9px;
+  border: 2px solid #4a2c1a;
+  border-radius: 999px;
+  background: #fff;
+  color: #4a2c1a;
+  font-size: clamp(11px, 1.3vw, 15px);
+  font-weight: 900;
+  line-height: 1.2;
+  white-space: nowrap;
+  opacity: 0;
+  transform: translateY(6px) scale(0.7);
+  transition: opacity 160ms ease, transform 160ms ease;
+}
+
+.aquarium-sheldon-speech::after {
+  content: '';
+  position: absolute;
+  bottom: -7px;
+  left: 10px;
+  width: 9px;
+  height: 9px;
+  border-right: 2px solid #4a2c1a;
+  border-bottom: 2px solid #4a2c1a;
+  background: #fff;
+  transform: rotate(45deg);
+}
+
+.aquarium-sheldon.talking .aquarium-sheldon-speech {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+}
+
+@keyframes sheldon-crawl {
+  0%, 100% { transform: scaleX(1) translateX(0); }
+  50% { transform: scaleX(1.06) translateX(-2px); }
+}
+
+@keyframes sheldon-peek {
+  0%, 100% { transform: rotate(0deg); }
+  40% { transform: rotate(-5deg); }
+  70% { transform: rotate(4deg); }
+}
+
+@keyframes sheldon-bucket-swing {
+  0%, 100% { transform: rotate(-4deg); }
+  50% { transform: rotate(5deg); }
+}
+
+@keyframes sheldon-scrub {
+  0%, 100% { transform: rotate(-16deg) translateX(-2px); }
+  50% { transform: rotate(16deg) translateX(2px); }
+}
+
+@keyframes sheldon-tip {
+  0%, 100% { transform: rotate(0deg); }
+  30% { transform: rotate(-22deg) translateY(-3px); }
+  60% { transform: rotate(-16deg) translateY(-2px); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .aquarium-algae-smudge,
+  .aquarium-algae-smudge.scrubbing,
+  .sheldon-body,
+  .sheldon-head,
+  .sheldon-bucket,
+  .aquarium-sheldon.scrubbing .sheldon-squeegee,
+  .aquarium-sheldon.tipping .sheldon-shell {
+    animation: none;
+  }
+
+  .aquarium-algae-smudge {
+    opacity: 0.86;
+    transition-duration: 1ms;
+  }
+
+  .aquarium-algae-smudge.fading {
+    opacity: 0;
+    animation: none;
+  }
+
+  .aquarium-sheldon,
+  .aquarium-sheldon-speech {
+    transition-duration: 1ms;
+  }
+
+  .aquarium-sheldon.scrubbing .sheldon-squeegee {
+    transform: rotate(-12deg);
+  }
+
+  .aquarium-sheldon.tipping .sheldon-shell {
+    transform: rotate(-18deg);
+  }
+}
+
+/* --- The Shrimp Crew (tank event V8) -------------------------------------
+   Freshwater shrimp who are only in the tank while the mood is happy or
+   content. The tick loop owns each shrimp's translate3d position and its
+   facing (scaleX on the svg); these styles own the arrival/leave fades, the
+   grazing tilt, the swimmeret flutter and the seven tap reactions. Reaction
+   animation durations MUST match shrimpReactionDurationsMs in shrimpCrew.ts. */
+
+.aquarium-shrimp-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  pointer-events: none;
+}
+
+.aquarium-shrimp {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 60px;
+  height: 45px;
+  pointer-events: auto;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  opacity: 0;
+  animation: aquarium-shrimp-arrive 900ms ease-out 200ms both;
+  filter:
+    drop-shadow(0 5px 5px rgb(8 47 73 / 0.24))
+    drop-shadow(0 1px 1px rgb(255 255 255 / 0.12));
+  will-change: transform;
+}
+
+/* The leave fade is its own animation: the arrive animation's fill-mode
+   would otherwise pin opacity at 1 and beat a transition. */
+.aquarium-shrimp.leaving {
+  animation: aquarium-shrimp-leave 1600ms ease both;
+  pointer-events: none;
+}
+
+@keyframes aquarium-shrimp-leave {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+
+.aquarium-shrimp-art {
+  width: 100%;
+  height: 100%;
+  transition: transform 600ms ease;
+  transform-origin: center;
+}
+
+.aquarium-shrimp.grazing .aquarium-shrimp-art {
+  transform: rotate(24deg) translateY(6%);
+}
+
+.aquarium-shrimp svg.shrimp-svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  transform-origin: center;
+}
+
+.shrimp-svg .shrimp-swimmeret {
+  transform-box: fill-box;
+  transform-origin: center top;
+  animation: shrimp-swimmeret-flutter 520ms ease-in-out infinite;
+}
+
+@keyframes aquarium-shrimp-arrive {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes shrimp-swimmeret-flutter {
+  0%, 100% { transform: rotate(0deg); }
+  50% { transform: rotate(16deg); }
+}
+
+/* Tap reactions — each targets the art wrapper so the tick loop's outer
+   position transform is untouched. */
+
+.aquarium-shrimp.react-backflip .aquarium-shrimp-art {
+  animation: shrimp-react-backflip 950ms cubic-bezier(0.3, 1.4, 0.5, 1) both;
+}
+
+@keyframes shrimp-react-backflip {
+  0% { transform: rotate(0deg) translate(0, 0); }
+  45% { transform: rotate(-300deg) translate(34px, -24px); }
+  100% { transform: rotate(-360deg) translate(0, 0); }
+}
+
+.aquarium-shrimp.react-pirouette .aquarium-shrimp-art {
+  animation: shrimp-react-pirouette 1500ms ease-in-out both;
+}
+
+@keyframes shrimp-react-pirouette {
+  0% { transform: rotateY(0deg); }
+  100% { transform: rotateY(720deg); }
+}
+
+.aquarium-shrimp.react-look .aquarium-shrimp-art {
+  animation: shrimp-react-look 1700ms ease both;
+}
+
+@keyframes shrimp-react-look {
+  0% { transform: rotateY(0deg) scale(1); }
+  25%, 80% { transform: rotateY(46deg) scale(1.12) translateY(-3px); }
+  100% { transform: rotateY(0deg) scale(1); }
+}
+
+.aquarium-shrimp.react-dance .aquarium-shrimp-art {
+  animation: shrimp-react-dance 1600ms ease-in-out both;
+}
+
+@keyframes shrimp-react-dance {
+  0%, 100% { transform: translateX(0) rotate(0deg); }
+  15% { transform: translateX(-9px) rotate(-12deg); }
+  35% { transform: translateX(9px) rotate(12deg); }
+  55% { transform: translateX(-9px) rotate(-12deg) translateY(-6px); }
+  75% { transform: translateX(9px) rotate(12deg); }
+}
+
+.aquarium-shrimp.react-squeak .aquarium-shrimp-art {
+  animation: shrimp-react-squeak 1100ms ease both;
+}
+
+@keyframes shrimp-react-squeak {
+  0%, 100% { transform: scale(1); }
+  30% { transform: scale(1.16, 0.9); }
+  55% { transform: scale(0.92, 1.12); }
+}
+
+.aquarium-shrimp.react-zoomies .aquarium-shrimp-art {
+  animation: shrimp-react-zoomies 1700ms cubic-bezier(0.45, 0, 0.35, 1) both;
+}
+
+@keyframes shrimp-react-zoomies {
+  0% { transform: translate(0, 0) rotate(0deg); }
+  25% { transform: translate(-64px, -34px) rotate(-40deg); }
+  50% { transform: translate(-8px, -66px) rotate(-180deg) scale(0.94); }
+  75% { transform: translate(52px, -26px) rotate(-320deg); }
+  100% { transform: translate(0, 0) rotate(-360deg); }
+}
+
+.aquarium-shrimp.react-peek .aquarium-shrimp-art {
+  animation: shrimp-react-peek 2000ms ease both;
+}
+
+@keyframes shrimp-react-peek {
+  0% { transform: translateX(0) scale(1); opacity: 1; }
+  22%, 45% { transform: translateX(-42px) scale(0.62); opacity: 0.25; }
+  62% { transform: translateX(-32px) scale(0.8); opacity: 1; }
+  100% { transform: translateX(0) scale(1); opacity: 1; }
+}
+
+/* --- Sheldon hangs out (2026-08-23) --------------------------------------
+   The inspect squint before each scrub and the post-work loiter. */
+
+.aquarium-sheldon.inspecting .sheldon-head {
+  animation: sheldon-squint 1s ease-in-out infinite;
+}
+
+.aquarium-sheldon.resting .sheldon-head {
+  animation: sheldon-nibble 2.4s ease-in-out infinite;
+}
+
+.aquarium-sheldon.resting .sheldon-body {
+  animation: sheldon-rest-breathe 3.2s ease-in-out infinite;
+}
+
+@keyframes sheldon-squint {
+  0%, 100% { transform: rotate(-2deg) translateX(0); }
+  50% { transform: rotate(-8deg) translateX(3px); }
+}
+
+@keyframes sheldon-nibble {
+  0%, 100% { transform: rotate(0deg); }
+  30% { transform: rotate(-6deg) translateY(1px); }
+  60% { transform: rotate(3deg); }
+}
+
+@keyframes sheldon-rest-breathe {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.04, 0.97); }
+}
+
+/* --- Sheldon lives here (2026-09-04) -------------------------------------
+   Between jobs he naps by a plant: slow breathing, head tucked, squeegee
+   down, a little "z z" drifting up. Tap him to wake him. */
+
+.aquarium-sheldon.napping .sheldon-head {
+  animation: none;
+  transform: rotate(9deg) translate(-3px, 4px);
+}
+
+.aquarium-sheldon.napping .sheldon-body {
+  animation: sheldon-rest-breathe 4.6s ease-in-out infinite;
+}
+
+.aquarium-sheldon.napping .sheldon-squeegee {
+  transform: rotate(28deg);
+}
+
+.aquarium-sheldon.napping .sheldon-bucket {
+  animation: none;
+}
+
+.aquarium-sheldon-zzz {
+  position: absolute;
+  top: -8%;
+  left: 58%;
+  color: #f8fafc;
+  font-size: clamp(11px, 1.2vw, 15px);
+  font-weight: 900;
+  letter-spacing: 0.12em;
+  text-shadow: 0 1px 2px rgb(8 47 73 / 0.6);
+  opacity: 0;
+  pointer-events: none;
+}
+
+.aquarium-sheldon.napping .aquarium-sheldon-zzz {
+  animation: sheldon-zzz 3.2s ease-in-out infinite;
+}
+
+@keyframes sheldon-zzz {
+  0% { opacity: 0; transform: translate(0, 4px) scale(0.8); }
+  25% { opacity: 0.95; }
+  75% { opacity: 0.6; }
+  100% { opacity: 0; transform: translate(6px, -18px) scale(1.15); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .aquarium-shrimp,
+  .shrimp-svg .shrimp-swimmeret,
+  .aquarium-shrimp.react-backflip .aquarium-shrimp-art,
+  .aquarium-shrimp.react-pirouette .aquarium-shrimp-art,
+  .aquarium-shrimp.react-look .aquarium-shrimp-art,
+  .aquarium-shrimp.react-dance .aquarium-shrimp-art,
+  .aquarium-shrimp.react-squeak .aquarium-shrimp-art,
+  .aquarium-shrimp.react-zoomies .aquarium-shrimp-art,
+  .aquarium-shrimp.react-peek .aquarium-shrimp-art,
+  .aquarium-sheldon.inspecting .sheldon-head,
+  .aquarium-sheldon.resting .sheldon-head,
+  .aquarium-sheldon.resting .sheldon-body,
+  .aquarium-sheldon.napping .aquarium-sheldon-zzz {
+    animation: none;
+  }
+
+  .aquarium-sheldon.napping .aquarium-sheldon-zzz {
+    opacity: 0.85;
+  }
+
+  .aquarium-shrimp {
+    opacity: 1;
+  }
+
+  .aquarium-shrimp.leaving {
+    opacity: 0;
+    animation: none;
+  }
+
+  .aquarium-shrimp-art {
+    transition-duration: 1ms;
+  }
+}
+
+/* Planted tank (TankPlants.tsx / plantPhysics.ts). The sway is driven from JS;
+   CSS only places the layers, wilts them on sad days and floats tap bubbles. */
+.tank-plants-wrap {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  transition: filter 2.4s ease;
+}
+
+.tank-plants-wrap-back {
+  z-index: 2;
+}
+
+.tank-plants-wrap-mid {
+  z-index: 3;
+}
+
+.tank-plants {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.tank-plants-wrap.tank-plants-wilted {
+  filter: saturate(0.6) brightness(0.9);
+}
+
+.tank-plant-bubble {
+  fill: rgb(225 247 255 / 0.45);
+  stroke: rgb(255 255 255 / 0.85);
+  stroke-width: 0.7;
+  opacity: 0;
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: tank-plant-bubble-rise 2.2s ease-in forwards;
+}
+
+@keyframes tank-plant-bubble-rise {
+  0% {
+    opacity: 0;
+    transform: translate(0, 0) scale(0.5);
+  }
+
+  15% {
+    opacity: 1;
+  }
+
+  100% {
+    opacity: 0;
+    transform: translate(var(--bubble-drift, 0px), -120px) scale(1.15);
+  }
+}
+
+/* Night mode (nightMode.ts). Night starts 2h after sunset: the sun caustics
+   fade, a cool veil dims the whole tank and moonlight comes in from the top.
+   Swimmers get heavy-lidded (.is-drowsy) and, 4h after sunset, sleep with
+   their eyes shut and a stream of Zzz (.is-asleep). Floor crawlers ignore it. */
+.aquarium-tank .aquarium-light,
+.aquarium-tank .aquarium-sparkle-field {
+  transition: opacity 6s ease;
+}
+
+.aquarium-night-drowsy .aquarium-light {
+  opacity: 0.35;
+}
+
+.aquarium-night-asleep .aquarium-light {
+  opacity: 0.12;
+}
+
+.aquarium-night-drowsy .aquarium-sparkle-field,
+.aquarium-night-asleep .aquarium-sparkle-field {
+  opacity: 0;
+}
+
+.aquarium-night-veil {
+  position: absolute;
+  inset: 0;
+  /* Above plants/rocks/sand, below the fish: the fish are dimmed by a filter on
+     their art instead, so their Zzz stay bright. */
+  z-index: 4;
+  pointer-events: none;
+  background:
+    radial-gradient(ellipse at 50% 115%, rgb(10 20 60 / 0.35), transparent 60%),
+    linear-gradient(180deg, rgb(28 44 110 / 0.34) 0%, rgb(12 22 70 / 0.5) 100%);
+  mix-blend-mode: multiply;
+  animation: aquarium-night-fade-in 6s ease both;
+}
+
+.aquarium-night-asleep .aquarium-night-veil {
+  background:
+    radial-gradient(ellipse at 50% 115%, rgb(6 12 45 / 0.45), transparent 60%),
+    linear-gradient(180deg, rgb(22 34 95 / 0.5) 0%, rgb(8 14 52 / 0.66) 100%);
+}
+
+.aquarium-moonlight {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background:
+    radial-gradient(ellipse at 78% -6%, rgb(220 232 255 / 0.55), transparent 42%),
+    linear-gradient(200deg, rgb(200 220 255 / 0.18) 0%, transparent 34%),
+    linear-gradient(180deg, #3d6f9e 0%, #1f4a78 50%, #0e2c52 100%);
+  animation: aquarium-night-fade-in 6s ease both;
+}
+
+@keyframes aquarium-night-fade-in {
+  from {
+    opacity: 0;
+  }
+
+  to {
+    opacity: 1;
+  }
+}
+
+/* Heavy lids: slow, long blinks that stay half shut. */
+.aquarium-creature.is-drowsy .creature-eyes {
+  animation: creature-drowsy-blink 4.2s ease-in-out infinite;
+}
+
+.aquarium-creature.is-asleep .creature-eyes {
+  animation: none;
+  transform: scaleY(0.12);
+  transition: transform 1.2s ease;
+}
+
+@keyframes creature-drowsy-blink {
+  0%,
+  100% {
+    transform: scaleY(0.55);
+  }
+
+  40%,
+  62% {
+    transform: scaleY(0.1);
+  }
+}
+
+/* Zzz: three letters float up and away from a sleeping fish, one after another. */
+.aquarium-night-drowsy .aquarium-creature-art {
+  filter: brightness(0.84) saturate(0.85);
+}
+
+.aquarium-night-asleep .aquarium-creature-art {
+  filter: brightness(0.74) saturate(0.78);
+}
+
+.creature-zzz {
+  position: absolute;
+  top: -22%;
+  right: -6%;
+  width: 40%;
+  height: 60%;
+  pointer-events: none;
+  display: none;
+}
+
+.aquarium-creature.is-asleep .creature-zzz {
+  display: block;
+}
+
+.creature-zzz span {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  font: 900 16px/1 system-ui, sans-serif;
+  color: #f1f6ff;
+  text-shadow: 0 0 6px rgb(160 190 255 / 0.9), 0 1px 2px rgb(8 20 60 / 0.8);
+  opacity: 0;
+  animation: creature-zzz-float 3.6s ease-out infinite;
+}
+
+.creature-zzz span:nth-child(2) {
+  font-size: 20px;
+  animation-delay: 1.2s;
+}
+
+.creature-zzz span:nth-child(3) {
+  font-size: 26px;
+  animation-delay: 2.4s;
+}
+
+@keyframes creature-zzz-float {
+  0% {
+    opacity: 0;
+    transform: translate(0, 0) rotate(-8deg) scale(0.6);
+  }
+
+  18% {
+    opacity: 1;
+  }
+
+  100% {
+    opacity: 0;
+    transform: translate(22px, -46px) rotate(10deg) scale(1.1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .creature-zzz span {
+    animation: none;
+    opacity: 0.85;
+  }
+
+  .creature-zzz span:nth-child(1) {
+    transform: translate(0, 0);
+  }
+
+  .creature-zzz span:nth-child(2) {
+    transform: translate(10px, -16px);
+  }
+
+  .creature-zzz span:nth-child(3) {
+    transform: translate(20px, -34px);
+  }
+}
+
+/* ---- Tap personalities (creatureTaps.ts) ----
+   A tap ON a creature puts a move-<kind> class on its sprite for the move's
+   length. Everything visual lives on the inner svg (or a named group) so it
+   never fights the frame loop's inline transform on .aquarium-creature-art. */
+.aquarium-creature-art > svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  transform-origin: center;
+  transition: transform 420ms cubic-bezier(0.3, 1.4, 0.5, 1), filter 300ms ease;
+}
+
+/* Pufferfish: puffs up (and floats up, from the loop). */
+.aquarium-creature.move-puff > .aquarium-creature-art > svg {
+  transform: scale(1.34);
+  transition-duration: 180ms;
+}
+
+/* Jellyfish: lights up, bell pulsing fast. */
+.aquarium-creature.move-glow > .aquarium-creature-art > svg {
+  filter: brightness(1.3) drop-shadow(0 0 14px rgb(255 214 170 / 0.95));
+}
+
+.aquarium-creature.move-glow .jellyfish-bell {
+  animation-duration: 1.1s;
+}
+
+/* Benny / clownfish: a barrel roll. Starfish: a slow twirl. */
+.aquarium-creature.move-flip > .aquarium-creature-art > svg {
+  animation: creature-flip 850ms ease-in-out 1;
+}
+
+.aquarium-creature.move-twirl > .aquarium-creature-art > svg {
+  animation: creature-flip 1600ms ease-in-out 1;
+}
+
+.aquarium-creature.move-wiggle > .aquarium-creature-art > svg {
+  animation: creature-tap-wiggle 300ms ease-in-out 3;
+}
+
+/* Danio / a zooming fish: a motion blur-ish stretch. */
+.aquarium-creature.move-zoom > .aquarium-creature-art > svg {
+  transform: scaleX(1.12) scaleY(0.94);
+}
+
+/* Clam: a quick double blink, then the lid snaps shut over the face. */
+.clam-lid {
+  transform-box: fill-box;
+  transform-origin: center bottom;
+  transition: transform 160ms ease-in;
+}
+
+.aquarium-creature.move-shut .clam-lid,
+.aquarium-creature.move-scoot .clam-lid,
+.aquarium-creature.move-sulk .clam-lid {
+  transform: translateY(33px);
+}
+
+.aquarium-creature.move-blink .creature-eyes {
+  animation: creature-tap-blink 340ms ease-in-out 2;
+}
+
+/* Lobster / crab: claws. Snap = a quick clack; charge = claws up, then clack. */
+.lobster-claw,
+.crab-claw {
+  transform-box: fill-box;
+  transition: transform 200ms ease;
+}
+
+.lobster-claw-big {
+  transform-origin: left bottom;
+}
+
+.lobster-claw-small {
+  transform-origin: left top;
+}
+
+.crab-claw-left {
+  transform-origin: right bottom;
+}
+
+.crab-claw-right {
+  transform-origin: left bottom;
+}
+
+.aquarium-creature.move-snap .lobster-claw,
+.aquarium-creature.move-snap .crab-claw-right {
+  animation: claw-clack 300ms ease-in-out 3;
+}
+
+/* The crab's left claw hinges the other way, so its clack is mirrored. */
+.aquarium-creature.move-snap .crab-claw-left {
+  animation: claw-clack-mirror 300ms ease-in-out 3;
+}
+
+.aquarium-creature.move-charge .lobster-claw {
+  animation: claw-charge 2600ms ease-in-out 1;
+}
+
+.aquarium-creature.move-charge .lobster-claw-small {
+  animation-delay: 60ms;
+}
+
+@keyframes creature-flip {
+  0% { transform: rotate(0deg); }
+  100% { transform: rotate(360deg); }
+}
+
+@keyframes creature-tap-wiggle {
+  0%, 100% { transform: rotate(-12deg); }
+  50% { transform: rotate(12deg); }
+}
+
+@keyframes creature-tap-blink {
+  0%, 100% { transform: scaleY(1); }
+  50% { transform: scaleY(0.08); }
+}
+
+@keyframes claw-clack {
+  0%, 100% { transform: rotate(0deg); }
+  40% { transform: rotate(-38deg); }
+  70% { transform: rotate(8deg); }
+}
+
+@keyframes claw-clack-mirror {
+  0%, 100% { transform: rotate(0deg); }
+  40% { transform: rotate(38deg); }
+  70% { transform: rotate(-8deg); }
+}
+
+@keyframes claw-charge {
+  0% { transform: rotate(0deg); }
+  12%, 72% { transform: rotate(-52deg) scale(1.12); }
+  80% { transform: rotate(10deg); }
+  86% { transform: rotate(-40deg) scale(1.12); }
+  92% { transform: rotate(8deg); }
+  100% { transform: rotate(0deg); }
+}
+
+/* ---- Cat paw warning: worry bubbles (catPaw.ts, getCatPawWarySpeech) ----
+   A speech bubble on the sprite (not the art, so it never flips with the
+   fish) with a black cat's face or a paw print in it. */
+.creature-speech {
+  position: absolute;
+  top: -30%;
+  right: -16%;
+  width: 54%;
+  aspect-ratio: 1;
+  border: 2px solid #1c1b22;
+  border-radius: 50% 50% 50% 8%;
+  background: #fff;
+  box-sizing: border-box;
+  padding: 8%;
+  opacity: 0;
+  transform: translateY(8px) scale(0.6);
+  transition: opacity 160ms ease, transform 180ms cubic-bezier(0.3, 1.5, 0.5, 1);
+  pointer-events: none;
+}
+
+.creature-speech svg {
+  display: none;
+  width: 100%;
+  height: 100%;
+}
+
+.aquarium-creature.speaking .creature-speech {
+  opacity: 1;
+  transform: translateY(0) scale(1);
+  animation: creature-speech-jitter 420ms ease-in-out infinite;
+}
+
+.aquarium-creature.speech-cat .speech-cat-icon,
+.aquarium-creature.speech-paw .speech-paw-icon {
+  display: block;
+}
+
+@keyframes creature-speech-jitter {
+  0%, 100% { transform: translateY(0) scale(1) rotate(-3deg); }
+  50% { transform: translateY(-2px) scale(1.04) rotate(3deg); }
+}
+
+/* ---- The Cat Paw (catPaw.ts) ---- */
+.aquarium-cat-paw {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 8;
+  width: 150px;
+  height: 220px;
+  pointer-events: none;
+  cursor: pointer;
+  opacity: 0;
+  transform-origin: 50% 0%;
+  transition: opacity 180ms ease;
+  /* A black paw in dark water: a pale rim keeps its edge readable. */
+  filter: drop-shadow(0 0 2px rgb(224 242 254 / 0.55)) drop-shadow(0 10px 8px rgb(8 47 73 / 0.4));
+  touch-action: manipulation;
+}
+
+.aquarium-cat-paw.visiting {
+  opacity: 1;
+}
+
+.aquarium-cat-paw.phase-hunt {
+  pointer-events: auto;
+}
+
+.aquarium-cat-paw svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.aquarium-cat-paw .cat-paw-paw {
+  transform-origin: 60px 300px;
+}
+
+.aquarium-cat-paw.phase-hunt .cat-paw-paw {
+  animation: cat-paw-prowl 700ms ease-in-out infinite;
+}
+
+/* A lunge: toes spread, claws out, the paw snaps open at the fish. */
+.aquarium-cat-paw.phase-hunt.lunging .cat-paw-paw {
+  animation: cat-paw-lunge 460ms ease-out 1;
+}
+
+.aquarium-cat-paw .cat-paw-claws {
+  opacity: 0;
+  transition: opacity 160ms ease;
+}
+
+.aquarium-cat-paw.phase-swipe .cat-paw-claws,
+.aquarium-cat-paw.phase-shooed .cat-paw-claws,
+.aquarium-cat-paw.phase-hunt .cat-paw-claws {
+  opacity: 1;
+}
+
+.aquarium-cat-paw.phase-swipe .cat-paw-paw {
+  animation: cat-paw-swipe 760ms ease-in-out 1;
+}
+
+.aquarium-cat-paw.phase-shooed .cat-paw-paw {
+  animation: cat-paw-flinch 520ms ease-out 1;
+}
+
+.aquarium-cat-paw.swiped-algae .cat-paw-algae {
+  opacity: 0.95;
+  animation: cat-paw-algae-sway 900ms ease-in-out infinite;
+  transform-origin: 40px 356px;
+}
+
+@keyframes cat-paw-prowl {
+  0%, 100% { transform: rotate(-7deg) translateY(0); }
+  50% { transform: rotate(8deg) translateY(5px); }
+}
+
+@keyframes cat-paw-lunge {
+  0% { transform: scale(1) rotate(0deg); }
+  45% { transform: scale(1.22, 1.12) rotate(-6deg) translateY(10px); }
+  100% { transform: scale(1) rotate(0deg); }
+}
+
+@keyframes cat-paw-swipe {
+  0% { transform: rotate(-28deg) scale(1.02); }
+  55% { transform: rotate(26deg) scale(1.08); }
+  100% { transform: rotate(10deg) scale(1); }
+}
+
+@keyframes cat-paw-flinch {
+  0% { transform: scale(1.1) rotate(0deg); }
+  30% { transform: scale(0.9) rotate(-14deg); }
+  100% { transform: scale(1) rotate(0deg); }
+}
+
+@keyframes cat-paw-algae-sway {
+  0%, 100% { transform: rotate(-10deg); }
+  50% { transform: rotate(12deg); }
+}
+
+/* ---- Gus the Turtle (turtleCrossing.ts) ---- */
+.aquarium-turtle {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 6;
+  width: 120px;
+  height: 74px;
+  pointer-events: none;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 600ms ease;
+  filter: drop-shadow(0 6px 5px rgb(8 47 73 / 0.28));
+  touch-action: manipulation;
+}
+
+.aquarium-turtle.present {
+  pointer-events: auto;
+  opacity: 1;
+}
+
+.aquarium-turtle svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.aquarium-turtle .turtle-leg {
+  transform-origin: center 70px;
+}
+
+.aquarium-turtle.walking .turtle-leg-front {
+  animation: turtle-step 1.8s ease-in-out infinite;
+}
+
+.aquarium-turtle.walking .turtle-leg-back {
+  animation: turtle-step 1.8s ease-in-out infinite;
+  animation-delay: -0.9s;
+}
+
+.aquarium-turtle.walking .turtle-shell {
+  animation: turtle-plod 1.8s ease-in-out infinite;
+}
+
+.aquarium-turtle .turtle-head {
+  transform-origin: 104px 56px;
+  transition: transform 260ms cubic-bezier(0.3, 1.4, 0.5, 1);
+}
+
+.aquarium-turtle .turtle-legs,
+.aquarium-turtle .turtle-tail {
+  transition: transform 260ms ease;
+}
+
+.aquarium-turtle.hiding .turtle-head {
+  transform: translateX(-30px) scale(0.35);
+}
+
+.aquarium-turtle.hiding .turtle-legs {
+  transform: translateY(14px) scaleY(0.2);
+}
+
+.aquarium-turtle.hiding .turtle-tail {
+  transform: translateX(18px) scale(0.3);
+}
+
+.aquarium-turtle.napping .turtle-head {
+  transform: translateY(6px) rotate(8deg);
+}
+
+.aquarium-turtle.napping .turtle-eye {
+  transform: scaleY(0.15);
+  transform-origin: 129px 48px;
+}
+
+.aquarium-turtle.napping .turtle-zzz {
+  opacity: 0.9;
+  animation: turtle-zzz 2.6s ease-in-out infinite;
+}
+
+.aquarium-turtle-count {
+  position: absolute;
+  left: 50%;
+  top: -14px;
+  transform: translateX(-50%);
+  font-size: 0.78rem;
+  font-weight: 700;
+  font-style: italic;
+  color: #e0f2fe;
+  text-shadow: 0 1px 2px rgb(8 47 73 / 0.6);
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+@keyframes turtle-step {
+  0%, 100% { transform: translateX(-6px) rotate(-10deg); }
+  50% { transform: translateX(6px) rotate(10deg); }
+}
+
+@keyframes turtle-plod {
+  0%, 100% { transform: translateY(0); }
+  25% { transform: translateY(-1.5px); }
+  75% { transform: translateY(1px); }
+}
+
+@keyframes turtle-zzz {
+  0%, 100% { transform: translateY(0); opacity: 0.4; }
+  50% { transform: translateY(-5px); opacity: 0.95; }
+}
+
+/* 2026-10-16: was 18-30px at z 6, flat on the sand — read as a bubble next to
+   the clams. Now 32-52px, above the murk, with a pulse ring and a label. */
+.aquarium-turtle-pearl {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 9;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, #ffffff 0%, #f6f0ff 30%, #cfbcf2 65%, #8b7bb0 100%);
+  box-shadow: 0 0 14px 5px rgb(236 221 255 / 0.7), 0 4px 8px rgb(8 47 73 / 0.35);
+  opacity: 0;
+  pointer-events: none;
+  cursor: pointer;
+  transition: opacity 500ms ease;
+  animation: turtle-pearl-glow 2.4s ease-in-out infinite;
+  touch-action: manipulation;
+}
+
+.aquarium-turtle-pearl-ring {
+  position: absolute;
+  inset: -6px;
+  border-radius: 50%;
+  border: 3px solid rgb(255 255 255 / 0.85);
+  animation: turtle-pearl-ring 1.8s ease-out infinite;
+}
+
+.aquarium-turtle-pearl-label {
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 10px);
+  transform: translateX(-50%);
+  padding: 0.2rem 0.6rem;
+  border-radius: 999px;
+  background: rgb(8 47 73 / 0.7);
+  color: #fdf4ff;
+  font-size: 0.74rem;
+  font-weight: 700;
+  white-space: nowrap;
+  letter-spacing: 0.01em;
+  box-shadow: 0 2px 6px rgb(8 47 73 / 0.35);
+}
+
+@keyframes turtle-pearl-ring {
+  0% { transform: scale(0.8); opacity: 0.9; }
+  100% { transform: scale(1.9); opacity: 0; }
+}
+
+.aquarium-turtle-pearl.present {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.aquarium-turtle-pearl-shine {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: radial-gradient(circle at 30% 25%, rgb(255 255 255 / 0.9) 0%, transparent 35%);
+}
+
+@keyframes turtle-pearl-glow {
+  0%, 100% { box-shadow: 0 0 12px 4px rgb(236 221 255 / 0.55), 0 4px 8px rgb(8 47 73 / 0.35); }
+  50% { box-shadow: 0 0 26px 10px rgb(236 221 255 / 0.9), 0 4px 8px rgb(8 47 73 / 0.35); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .aquarium-creature.speaking .creature-speech,
+  .aquarium-creature.move-flip > .aquarium-creature-art > svg,
+  .aquarium-creature.move-twirl > .aquarium-creature-art > svg,
+  .aquarium-creature.move-wiggle > .aquarium-creature-art > svg,
+  .aquarium-cat-paw .cat-paw-paw,
+  .aquarium-turtle .turtle-leg,
+  .aquarium-turtle .turtle-shell,
+  .aquarium-turtle .turtle-zzz,
+  .aquarium-turtle-pearl,
+  .aquarium-turtle-pearl-ring {
+    animation: none;
+  }
+}
+
+.aquarium-turtle-hint {
+  position: absolute;
+  left: 50%;
+  bottom: 0.6rem;
+  transform: translateX(-50%);
+  padding: 0.3rem 0.7rem;
+  border-radius: 999px;
+  background: rgb(8 47 73 / 0.55);
+  color: #e0f2fe;
+  font-size: 0.78rem;
+  white-space: nowrap;
+  pointer-events: none;
+  backdrop-filter: blur(4px);
+}
+
+/* ---- The plecostomus (2026-10-16) --------------------------------------
+   One per tank, stuck to the glass with his sucker towards the family. He is
+   nearest the viewer, so he sits above the other fish. pleco.ts owns where
+   he is; this is how he holds himself. */
+.aquarium-creature-pleco {
+  z-index: 6;
+}
+
+.aquarium-creature-pleco .pleco-mouth,
+.aquarium-creature-pleco .pleco-tail,
+.aquarium-creature-pleco .pleco-fin {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+/* Rasping the glass: the lips pulse and shift a hair side to side. */
+.aquarium-creature-pleco .pleco-mouth {
+  animation: pleco-rasp 1.7s ease-in-out infinite;
+}
+
+.aquarium-creature-pleco.is-creeping .pleco-mouth {
+  animation-duration: 0.9s;
+}
+
+@keyframes pleco-rasp {
+  0%, 100% { transform: translate(0, 0) scale(1); }
+  30% { transform: translate(-1.2px, 0.4px) scale(1.07, 0.94); }
+  55% { transform: translate(0.8px, -0.3px) scale(0.96, 1.05); }
+  80% { transform: translate(-0.4px, 0.2px) scale(1.03, 0.98); }
+}
+
+/* Off the glass: the mouth stops, the tail and fins do the work. */
+.aquarium-creature-pleco.is-swimming .pleco-mouth {
+  animation: none;
+}
+
+.aquarium-creature-pleco.is-swimming .pleco-tail {
+  transform-origin: 50% 0%;
+  animation: pleco-wag 380ms ease-in-out infinite alternate;
+}
+
+.aquarium-creature-pleco.is-swimming .pleco-fin-left {
+  transform-origin: 100% 50%;
+  animation: pleco-flap 420ms ease-in-out infinite alternate;
+}
+
+.aquarium-creature-pleco.is-swimming .pleco-fin-right {
+  transform-origin: 0% 50%;
+  animation: pleco-flap 420ms ease-in-out infinite alternate-reverse;
+}
+
+@keyframes pleco-wag {
+  from { transform: rotate(-14deg); }
+  to { transform: rotate(14deg); }
+}
+
+@keyframes pleco-flap {
+  from { transform: scaleX(0.82) rotate(-6deg); }
+  to { transform: scaleX(1.04) rotate(6deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .aquarium-creature-pleco .pleco-mouth,
+  .aquarium-creature-pleco.is-swimming .pleco-tail,
+  .aquarium-creature-pleco.is-swimming .pleco-fin-left,
+  .aquarium-creature-pleco.is-swimming .pleco-fin-right {
+    animation: none;
   }
 }

@@ -6,6 +6,10 @@ import {
   AquariumView,
   type AquariumData,
   type AquariumHookCapture,
+  type AquariumLeaderboardRange,
+  type AquariumLeaderboardRow,
+  type AquariumPeriscopePhotoRequest,
+  type AquariumPeriscopePhotoResult,
 } from './components/aquarium/AquariumView'
 import { ComicView } from './components/story/ComicView'
 import { BugPhysicsBox, type ActiveBugViewModel } from './components/bugs/BugPhysicsBox'
@@ -102,6 +106,9 @@ type FishTextLogEntry = {
   hunger_score: number
   completed_chores_today: number | null
   image_mood: string | null
+  image_name: string | null
+  sender_species: string | null
+  sender_label: string | null
   recipient_name: string | null
   recipient_phone_masked: string | null
   provider_message_id: string | null
@@ -190,6 +197,8 @@ type AquariumConfigDraft = {
 
 type AppSettings = {
   test_mode: 0 | 1
+  /** The Cat Paw booked for a moment (ISO instant) or null. Older Workers omit it. */
+  cat_paw_scheduled_at?: string | null
 }
 
 type LoadState = 'idle' | 'loading' | 'ready' | 'error'
@@ -197,10 +206,16 @@ type HistoryRange = 'today' | '7d' | '30d'
 
 const apiBaseUrl = import.meta.env.VITE_API_BASE_URL?.replace(/\/$/, '') ?? ''
 const idleRedirectMs = 3 * 60 * 1000
+// The tank's own clock. 30s (not 20s) because D1 bills every row these polls
+// read, and not 60s because the "a fish is texting" phone only stays up for a
+// minute — at 60s we would routinely miss it.
+const tankRefreshMs = 30 * 1000
+// The roster and settings only change when a parent edits them.
+const rosterRefreshMs = 10 * 60 * 1000
 const defaultFishTextStartTime = '09:00'
 const defaultFishTextStopTime = '23:00'
 const defaultEggIncubationMinutes = 3 * 24 * 60
-const defaultAppSettings: AppSettings = { test_mode: 0 }
+const defaultAppSettings: AppSettings = { test_mode: 0, cat_paw_scheduled_at: null }
 
 const routes = ['/aquarium', '/record', '/story', '/bug-box', '/parent'] as const
 
@@ -231,7 +246,7 @@ const emptyChoreDraft: ChoreDraft = {
   id: null,
   name: '',
   description: '',
-  frequency_type: 'daily',
+  frequency_type: 'as_needed',
   assignment_mode: 'household_anyone',
   assignment_member_ids: [],
   assigned_member_id: '',
@@ -436,8 +451,7 @@ function App() {
     () => members.find((member) => member.id === bugBoxMemberId) ?? null,
     [members, bugBoxMemberId],
   )
-  const recordDueChores = sortChoresForHousehold(recordChores.filter((chore) => chore.is_due === 1))
-  const recordOtherChores = sortChoresForHousehold(recordChores.filter((chore) => chore.is_due !== 1))
+  const recordAllChores = sortChoresForHousehold(recordChores)
   const testMode = appSettings.test_mode === 1
 
   function resetIdleTimer() {
@@ -466,6 +480,7 @@ function App() {
   // overwrite the fresher post-completion aquarium state (the fish would
   // briefly "forget" the chore).
   const refreshSeqRef = useRef(0)
+  const lastRosterFetchRef = useRef(0)
   const pendingHookCaptureRef = useRef<AquariumHookCapture | null>(null)
   const recordMemberIdRef = useRef(recordMemberId)
   recordMemberIdRef.current = recordMemberId
@@ -479,16 +494,22 @@ function App() {
     }
     setError('')
 
+    // Members and settings change when a parent edits them, not on a timer, so
+    // a silent tick only re-reads the tank. Any explicit refresh (recording a
+    // chore, saving in the parent page) still pulls all three.
+    const wantsRoster = !silent || Date.now() - lastRosterFetchRef.current >= rosterRefreshMs
+
     try {
       const [memberData, aquariumData, settingsData] = await Promise.all([
-        api<{ ok: boolean; members: Member[] }>('/api/members'),
+        wantsRoster ? api<{ ok: boolean; members: Member[] }>('/api/members') : null,
         api<{ ok: boolean; aquarium: AquariumData }>('/api/aquarium'),
-        api<{ ok: boolean; settings: AppSettings }>('/api/settings'),
+        wantsRoster ? api<{ ok: boolean; settings: AppSettings }>('/api/settings') : null,
       ])
 
       if (seq !== refreshSeqRef.current) return
 
-      setMembers(memberData.members)
+      if (wantsRoster) lastRosterFetchRef.current = Date.now()
+      if (memberData) setMembers(memberData.members)
       const pendingCapture = pendingHookCaptureRef.current
       const refreshedAquarium = aquariumData.aquarium
       setAquarium(
@@ -496,22 +517,24 @@ function App() {
           ? { ...refreshedAquarium, creatures: [...refreshedAquarium.creatures, pendingCapture.creature] }
           : refreshedAquarium,
       )
-      setAppSettings(settingsData.settings)
+      if (settingsData) setAppSettings(settingsData.settings)
 
-      const activeMemberIds = new Set(memberData.members.map((member) => member.id))
-      const currentRecordMemberId = recordMemberIdRef.current
+      if (memberData) {
+        const activeMemberIds = new Set(memberData.members.map((member) => member.id))
+        const currentRecordMemberId = recordMemberIdRef.current
 
-      if (currentRecordMemberId && activeMemberIds.has(currentRecordMemberId)) {
-        setRecordChores(await loadChoresForMember(currentRecordMemberId))
-      } else if (currentRecordMemberId) {
-        setRecordMemberId(null)
-        setRecordChores([])
-      }
+        if (currentRecordMemberId && activeMemberIds.has(currentRecordMemberId)) {
+          setRecordChores(await loadChoresForMember(currentRecordMemberId))
+        } else if (currentRecordMemberId) {
+          setRecordMemberId(null)
+          setRecordChores([])
+        }
 
-      const currentBugBoxMemberId = bugBoxMemberIdRef.current
-      if (currentBugBoxMemberId && !activeMemberIds.has(currentBugBoxMemberId)) {
-        setBugBoxMemberId(null)
-        setMemberBugs([])
+        const currentBugBoxMemberId = bugBoxMemberIdRef.current
+        if (currentBugBoxMemberId && !activeMemberIds.has(currentBugBoxMemberId)) {
+          setBugBoxMemberId(null)
+          setMemberBugs([])
+        }
       }
 
       setLoadState('ready')
@@ -520,6 +543,13 @@ function App() {
       setError(currentError instanceof Error ? currentError.message : 'Could not load app data.')
       setLoadState('error')
     }
+  }
+
+  async function loadLeaderboard(range: AquariumLeaderboardRange) {
+    const data = await api<{ ok: boolean; leaderboard: AquariumLeaderboardRow[] }>(
+      `/api/aquarium/leaderboard?range=${range}`,
+    )
+    return data.leaderboard
   }
 
   async function loadAdminData(pin = adminPin) {
@@ -604,6 +634,52 @@ function App() {
     return null
   }
 
+  // The Periscope's photo: store it on the Worker, which decides whether a
+  // fish texts it out (round-robin sender, 90-minute cooldown, quiet hours).
+  // Idempotent by clientKey, so one retry is safe.
+  async function requestPeriscopePhoto(request: AquariumPeriscopePhotoRequest): Promise<AquariumPeriscopePhotoResult | null> {
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        const data = await api<AquariumPeriscopePhotoResult>('/api/aquarium/periscope-photos', {
+          method: 'POST',
+          body: JSON.stringify({
+            imageDataUrl: request.imageDataUrl,
+            tapped: request.tapped,
+            clientKey: request.clientKey,
+          }),
+        }, 1)
+        return data
+      } catch {
+        if (attempt === 0) {
+          await new Promise((resolve) => window.setTimeout(resolve, 400))
+        }
+      }
+    }
+    // Like the hook: a lost photo should never surface a kiosk error.
+    return null
+  }
+
+  // Gus's pearl: the server decides who got there first.
+  async function catchTurtlePearl(): Promise<boolean> {
+    try {
+      const data = await api<{ ok: boolean; caught: boolean }>('/api/aquarium/turtle/pearl', { method: 'POST', body: '{}' }, 1)
+      setAquarium((current) => current?.turtle ? { ...current, turtle: { ...current.turtle, pearl_waiting: false } } : current)
+      return Boolean(data.caught)
+    } catch {
+      return false
+    }
+  }
+
+  // The message in a bottle (tank game): this week's Evening Edition note.
+  async function loadBottleNote(): Promise<{ heading: string; text: string } | null> {
+    try {
+      const data = await api<{ ok: boolean; note: { heading: string; text: string } | null }>('/api/aquarium/bottle-note', undefined, 1)
+      return data.note
+    } catch {
+      return null
+    }
+  }
+
   function finishFishHookCapture(capture: AquariumHookCapture) {
     if (pendingHookCaptureRef.current?.creature.id === capture.creature.id) {
       pendingHookCaptureRef.current = null
@@ -619,9 +695,19 @@ function App() {
 
   useEffect(() => {
     void Promise.resolve().then(() => refreshHousehold())
+
+    // A backgrounded tab or a sleeping kiosk screen still polled every 20s and
+    // still got billed for it. Skip those ticks, and catch up the moment the
+    // tank is looked at again.
     const refresh = window.setInterval(() => {
+      if (document.hidden) return
       void refreshHousehold(true)
-    }, 20_000)
+    }, tankRefreshMs)
+
+    const onVisible = () => {
+      if (!document.hidden) void refreshHousehold(true)
+    }
+    document.addEventListener('visibilitychange', onVisible)
 
     const onPopState = () => {
       const nextRoute = isKnownRoute(window.location.pathname) ? window.location.pathname : '/aquarium'
@@ -640,6 +726,7 @@ function App() {
     window.addEventListener('popstate', onPopState)
     return () => {
       window.clearInterval(refresh)
+      document.removeEventListener('visibilitychange', onVisible)
       window.removeEventListener('popstate', onPopState)
     }
   }, [])
@@ -841,9 +928,16 @@ function App() {
       await api(path, {
         method,
         headers: { 'X-Parent-Pin': adminPin },
+        // Chores are wide open: anyone, any number of times. Frequency and
+        // assignment are no longer offered, so always save the open values.
         body: JSON.stringify({
           ...choreDraft,
-          assigned_member_id: choreDraft.assignment_member_ids[0] ?? null,
+          frequency_type: 'as_needed',
+          assignment_mode: 'household_anyone',
+          assignment_member_ids: [],
+          assigned_member_id: null,
+          alert_if_overdue: 0,
+          needs_reminder: 0,
         }),
       })
       setChoreDraft(emptyChoreDraft)
@@ -928,6 +1022,25 @@ function App() {
     }
   }
 
+  // Book (or cancel) the Cat Paw for a moment. The tank poll carries it to every
+  // open tank, which pins its event clock: warning text five minutes before,
+  // paw on the dot.
+  async function saveCatPawSchedule(at: Date | null) {
+    setError('')
+
+    try {
+      const data = await api<{ ok: boolean; settings: AppSettings }>('/api/admin/settings', {
+        method: 'PUT',
+        headers: { 'X-Parent-Pin': adminPin },
+        body: JSON.stringify({ cat_paw_scheduled_at: at ? at.toISOString() : null }),
+      })
+      setAppSettings(data.settings)
+      setSuccessMessage(at ? `Cat paw booked for ${formatCatPawBooking(at)}.` : 'Cat paw booking cleared.')
+    } catch (currentError) {
+      setError(currentError instanceof Error ? currentError.message : 'Could not book the cat paw.')
+    }
+  }
+
   async function exportHouseholdData() {
     setError('')
 
@@ -990,6 +1103,19 @@ function App() {
           }}
           onHookTake={requestFishHookTake}
           onHookCaptureFinished={finishFishHookCapture}
+          onPeriscopePhoto={requestPeriscopePhoto}
+          onTurtlePearlCatch={catchTurtlePearl}
+          onBottleNote={loadBottleNote}
+          onLoadLeaderboard={loadLeaderboard}
+          onEggHatched={() => {
+            // The client clock just hit the hatch minute; asking the server is
+            // what actually creates the newborn (hatchDueEggs runs on the
+            // request). A second ask a few seconds later covers a kiosk clock
+            // that runs slightly ahead of the server's, so the fish is in the
+            // tank by the time the ceremony ends.
+            void refreshHousehold(true)
+            window.setTimeout(() => void refreshHousehold(true), 4_000)
+          }}
           onRecord={() => navigate('/record')}
           celebrationFeedToken={celebrationFeedToken}
           onCelebrationFeedDone={() => setCelebrationFeedToken(null)}
@@ -1041,8 +1167,7 @@ function App() {
                 Change person
               </button>
               <ChorePicker
-                dueChores={recordDueChores}
-                otherChores={recordOtherChores}
+                chores={recordAllChores}
                 pendingChore={pendingChore}
                 memberName={displayFamilyMemberPublic(recordMember)}
                 memberAvatarId={recordMember.avatar_id}
@@ -1103,6 +1228,7 @@ function App() {
           onSaveNote={() => void saveNote()}
           onSaveAquariumConfig={() => void saveAquariumConfig()}
           onTestModeChange={(enabled) => void saveTestMode(enabled)}
+          onCatPawScheduleChange={(at) => void saveCatPawSchedule(at)}
           onExport={() => void exportHouseholdData()}
         />
       )}
@@ -1115,7 +1241,9 @@ const fishTextPageSize = 50
 
 function fishTextTypeLabel(type: string) {
   if (type === 'hunger') return 'Hunger'
-  if (type === 'daily_mood') return 'Daily mood'
+  if (type === 'daily_mood') return 'Evening text'
+  if (type === 'hook_capture') return 'Worm & Hook'
+  if (type === 'periscope_photo') return 'Nemo-Cam'
   if (type === 'fish_reward_thank_you') return 'Thank you'
   if (type === 'tank_success') return 'Tank success'
   if (type === 'new_fish') return 'New fish'
@@ -1123,6 +1251,14 @@ function fishTextTypeLabel(type: string) {
   if (type === 'fish_growth') return 'Grew up'
   if (type === 'test') return 'Test'
   return type.replace(/_/g, ' ')
+}
+
+// Thumbnail for a text-log row: Benny / texter faces and hook posters are
+// bundled PNGs; Nemo-Cam periscope photos are stored JPEGs served by id.
+function fishTextImageUrl(apiBase: string, entry: FishTextLogEntry) {
+  const name = entry.image_name ?? `benny-${entry.image_mood}`
+  const extension = name.startsWith('periscope/') ? 'jpg' : 'png'
+  return `${apiBase}/api/fish-image/${name}.${extension}`
 }
 
 function fishTextMoodLabel(entry: FishTextLogEntry) {
@@ -1237,10 +1373,16 @@ function FishTextLogView({ apiBaseUrl, pin }: { apiBaseUrl: string; pin: string 
                   onClick={() => setExpandedId(expanded ? null : entry.id)}
                 >
                   <span className="fish-log-face">
-                    {entry.image_mood ? (
+                    {entry.image_name || entry.image_mood ? (
                       <img
-                        src={`${apiBaseUrl}/api/fish-image/benny-${entry.image_mood}.png`}
-                        alt={`Benny looking ${entry.image_mood.replace(/_/g, ' ')}`}
+                        src={fishTextImageUrl(apiBaseUrl, entry)}
+                        alt={entry.image_name?.startsWith('periscope/')
+                          ? `Nemo-Cam tank photo sent by ${entry.sender_label ?? 'a fish'}`
+                          : entry.image_name?.startsWith('evening-')
+                            ? `${entry.sender_label ?? 'Evening Edition'} picture`
+                          : entry.image_name?.startsWith('hook-')
+                            ? `MISSING poster for a ${entry.image_name.slice(5)}`
+                            : `${entry.sender_label ?? 'Benny'} looking ${(entry.image_name?.split('-').slice(1).join(' ') || entry.image_mood || '').replace(/_/g, ' ')}`}
                         loading="lazy"
                       />
                     ) : (
@@ -1253,6 +1395,9 @@ function FishTextLogView({ apiBaseUrl, pin }: { apiBaseUrl: string; pin: string 
                     <span className="fish-log-meta">
                       <span className={`fish-log-status status-${entry.status}`}>{entry.status}</span>
                       <span className="fish-log-type">{fishTextTypeLabel(entry.notification_type)}</span>
+                      {entry.sender_label && entry.sender_label !== 'Benny' && (
+                        <span className="fish-log-type">{entry.sender_label}</span>
+                      )}
                       {mood && <span className="fish-log-mood">{mood}</span>}
                       <span className="fish-log-time">{fishTextStamp(entry.created_at)}</span>
                     </span>
@@ -1305,7 +1450,12 @@ function FishTextLogDetails({ entry }: { entry: FishTextLogEntry }) {
   if (entry.fish_mood_at_send_time) facts.push(['Tank mood', entry.fish_mood_at_send_time.replace(/_/g, ' ')])
   if (entry.mood) facts.push(['Hunger mood', entry.mood.replace(/_/g, ' ')])
   if (entry.hunger_score) facts.push(['Hunger score', String(entry.hunger_score)])
-  if (entry.image_mood) facts.push(['Benny art', entry.image_mood.replace(/_/g, ' ')])
+  if (entry.sender_label) facts.push(['Sent by', entry.sender_label])
+  if (entry.image_name?.startsWith('periscope/')) facts.push(['Art', `Nemo-Cam tank photo #${entry.image_name.slice('periscope/'.length)}`])
+  else if (entry.image_name?.startsWith('hook-')) facts.push(['Art', `MISSING poster (${entry.image_name.slice(5)})`])
+  else if (entry.image_name?.startsWith('evening-')) facts.push(['Art', `Evening Edition (${entry.image_name.slice(8).replace(/-/g, ' ')})`])
+  else if (entry.image_name) facts.push(['Art', entry.image_name.replace(/-/g, ' ').replace(/_/g, ' ')])
+  else if (entry.image_mood) facts.push(['Benny art', entry.image_mood.replace(/_/g, ' ')])
   if (entry.recipient_name) facts.push(['Recipient', entry.recipient_name])
   if (entry.recipient_phone_masked) facts.push(['Number', entry.recipient_phone_masked])
   if (entry.provider_message_id) facts.push(['Twilio message', entry.provider_message_id])
@@ -1435,8 +1585,7 @@ function BugBoxView({
 }
 
 function ChorePicker({
-  dueChores,
-  otherChores,
+  chores,
   pendingChore,
   memberName,
   memberAvatarId,
@@ -1447,8 +1596,7 @@ function ChorePicker({
   note,
   onNoteChange,
 }: {
-  dueChores: Chore[]
-  otherChores: Chore[]
+  chores: Chore[]
   pendingChore: Chore | null
   memberName: string
   memberAvatarId: string | null
@@ -1467,15 +1615,8 @@ function ChorePicker({
           <span>{memberName}</span>
         </p>
         <h2>{pendingChore.name}</h2>
-        <span>{frequencyLabel(pendingChore.frequency_type)}</span>
-        <label>
-          Note
-          <textarea
-            placeholder="Optional note"
-            value={note}
-            onChange={(event) => onNoteChange(event.target.value)}
-          />
-        </label>
+        {/* Buttons sit above the note so they are on screen without scrolling,
+            even on a phone - a chore is not saved until Confirm is tapped. */}
         <div className="action-row">
           <button type="button" className="secondary-action" onClick={onCancel}>
             Cancel
@@ -1489,14 +1630,21 @@ function ChorePicker({
             {submitting ? 'Saving...' : 'Confirm complete'}
           </button>
         </div>
+        <label>
+          Note
+          <textarea
+            placeholder="Optional note"
+            value={note}
+            onChange={(event) => onNoteChange(event.target.value)}
+          />
+        </label>
       </section>
     )
   }
 
   return (
     <div className="chores-layout">
-      <ChoreSection title="Due now" chores={dueChores} onPick={onPick} />
-      <ChoreSection title="Other chores" chores={otherChores} onPick={onPick} />
+      <ChoreSection title="Pick a chore" chores={chores} onPick={onPick} />
     </div>
   )
 }
@@ -1688,6 +1836,73 @@ function HistoryItem({ completion }: { completion: Completion }) {
   )
 }
 
+function formatCatPawBooking(at: Date) {
+  return at.toLocaleString(undefined, { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
+}
+
+/** A Date as the value a <input type="datetime-local"> wants (local wall clock, no zone). */
+function toDateTimeLocalValue(at: Date) {
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())}T${pad(at.getHours())}:${pad(at.getMinutes())}`
+}
+
+/** Tonight at 8pm by this device's clock (tomorrow's if 8pm has gone). */
+function nextEightPm(now = new Date()) {
+  const at = new Date(now)
+  at.setHours(20, 0, 0, 0)
+  if (at.getTime() <= now.getTime()) at.setDate(at.getDate() + 1)
+  return at
+}
+
+// Parent Settings → "Book the cat paw": pick a moment and every open tank will
+// send the five-minute warning text before it and dip the paw on the dot.
+function CatPawBookingForm({ scheduledAt, onChange }: { scheduledAt: string | null; onChange: (at: Date | null) => void }) {
+  const booked = scheduledAt ? new Date(scheduledAt) : null
+  const bookedValid = booked !== null && !Number.isNaN(booked.getTime())
+  const [draft, setDraft] = useState(() => toDateTimeLocalValue(bookedValid ? booked : nextEightPm()))
+  const draftDate = new Date(draft)
+  const draftValid = draft !== '' && !Number.isNaN(draftDate.getTime())
+  const past = bookedValid && booked.getTime() < Date.now() - 30 * 60 * 1000
+
+  return (
+    <div className="cat-paw-booking">
+      <p className="history-note">
+        {bookedValid
+          ? past
+            ? `Last booking: ${formatCatPawBooking(booked)} (gone by; the tank ignores it).`
+            : `Booked: the paw dips ${formatCatPawBooking(booked)}; the fish text their warning five minutes before.`
+          : 'No booking. The paw comes on its own schedule (every two to three hours or so).'}
+      </p>
+      <div className="setup-number-grid">
+        <label>
+          Paw arrives at
+          <input
+            type="datetime-local"
+            value={draft}
+            onChange={(event) => setDraft(event.target.value)}
+          />
+        </label>
+      </div>
+      <div className="member-grid-actions">
+        <button type="button" className="primary-action" onClick={() => draftValid && onChange(draftDate)} disabled={!draftValid}>
+          Book it
+        </button>
+        <button type="button" className="secondary-action" onClick={() => { const at = nextEightPm(); setDraft(toDateTimeLocalValue(at)); onChange(at) }}>
+          Tonight at 8
+        </button>
+        {bookedValid && (
+          <button type="button" className="secondary-action" onClick={() => onChange(null)}>
+            Clear
+          </button>
+        )}
+      </div>
+      <p className="history-note">
+        Open tanks pick it up within a minute; the warning text goes out five minutes before the paw.
+      </p>
+    </div>
+  )
+}
+
 function AdminView({
   apiBaseUrl,
   pin,
@@ -1714,6 +1929,7 @@ function AdminView({
   onSaveNote,
   onSaveAquariumConfig,
   onTestModeChange,
+  onCatPawScheduleChange,
   onExport,
 }: {
   apiBaseUrl: string
@@ -1741,32 +1957,10 @@ function AdminView({
   onSaveNote: () => void
   onSaveAquariumConfig: () => void
   onTestModeChange: (enabled: boolean) => void
+  onCatPawScheduleChange: (at: Date | null) => void
   onExport: () => void
 }) {
   const [section, setSection] = useState<'menu' | 'reports' | 'members' | 'chores' | 'notes' | 'aquarium' | 'texts' | 'settings' | 'backup' | 'stories'>('menu')
-  const activeMembers = members.filter((member) => member.active === 1)
-
-  function updateChoreAssignmentMode(assignment_mode: AssignmentMode) {
-    onChoreDraftChange({
-      ...choreDraft,
-      assignment_mode,
-      assignment_member_ids: assignment_mode === 'household_anyone' ? [] : choreDraft.assignment_member_ids.slice(0, 1),
-      assigned_member_id: assignment_mode === 'assigned_individual' ? choreDraft.assignment_member_ids[0] ?? '' : '',
-    })
-  }
-
-  function updateChoreAssignmentMember(memberId: number, checked: boolean) {
-    const nextIds = checked
-      ? [...new Set([...choreDraft.assignment_member_ids, memberId])]
-      : choreDraft.assignment_member_ids.filter((id) => id !== memberId)
-
-    onChoreDraftChange({
-      ...choreDraft,
-      assignment_member_ids: nextIds,
-      assigned_member_id: choreDraft.assignment_mode === 'assigned_individual' ? nextIds[0] ?? '' : '',
-    })
-  }
-
   if (!unlocked) {
     return (
       <section className="screen narrow">
@@ -1811,7 +2005,7 @@ function AdminView({
           </button>
           <button type="button" onClick={() => setSection('chores')}>
             <strong>Chores</strong>
-            <span>Create chores, assign them, and set frequency.</span>
+            <span>Add, rename and retire chores. Anyone can log any of them.</span>
           </button>
           <button type="button" onClick={() => setSection('backup')}>
             <strong>Backup</strong>
@@ -2022,6 +2216,11 @@ function AdminView({
               <small>Shows test controls and sends fish texts to the test number.</small>
             </span>
           </label>
+          <h2>Book the cat paw</h2>
+          <CatPawBookingForm
+            scheduledAt={appSettings.cat_paw_scheduled_at ?? null}
+            onChange={onCatPawScheduleChange}
+          />
         </section>
       )}
 
@@ -2043,88 +2242,7 @@ function AdminView({
                 onChange={(event) => onChoreDraftChange({ ...choreDraft, description: event.target.value })}
               />
             </label>
-            <label>
-              Frequency
-              <select
-                value={choreDraft.frequency_type}
-                onChange={(event) => onChoreDraftChange({ ...choreDraft, frequency_type: event.target.value as FrequencyType })}
-              >
-                <option value="daily">Daily</option>
-                <option value="weekdays">Weekdays (M-F)</option>
-                <option value="weekends">Weekends (Sa-Su)</option>
-                <option value="weekly">Weekly</option>
-                <option value="monthly">Monthly</option>
-                <option value="as_needed">As needed</option>
-              </select>
-            </label>
-            <label>
-              Who needs to do this?
-              <select
-                value={choreDraft.assignment_mode}
-                onChange={(event) => updateChoreAssignmentMode(event.target.value as AssignmentMode)}
-              >
-                <option value="household_anyone">Anyone in the family can do it once</option>
-                <option value="assigned_individual">One specific person</option>
-                <option value="per_person">Each selected person must do it individually</option>
-              </select>
-            </label>
-            {choreDraft.assignment_mode === 'assigned_individual' && (
-              <label>
-                Assigned person
-                <select
-                  value={choreDraft.assignment_member_ids[0] ?? ''}
-                  onChange={(event) => {
-                    const memberId = event.target.value === '' ? null : Number(event.target.value)
-                    onChoreDraftChange({
-                      ...choreDraft,
-                      assignment_member_ids: memberId ? [memberId] : [],
-                      assigned_member_id: memberId ?? '',
-                    })
-                  }}
-                >
-                  <option value="">Choose a person</option>
-                  {activeMembers.map((member) => (
-                    <option key={member.id} value={member.id}>
-                      {displayFamilyMemberForSetup(member)}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            )}
-            {choreDraft.assignment_mode === 'per_person' && (
-              <fieldset className="check-group">
-                <legend>Assigned people</legend>
-                {activeMembers.map((member) => (
-                  <label key={member.id} className="check-row">
-                    <input
-                      type="checkbox"
-                      checked={choreDraft.assignment_member_ids.includes(member.id)}
-                      onChange={(event) => updateChoreAssignmentMember(member.id, event.target.checked)}
-                    />
-                    {displayFamilyMemberForSetup(member)}
-                  </label>
-                ))}
-              </fieldset>
-            )}
-            {choreDraft.assignment_mode === 'household_anyone' && (
-              <p className="empty-state">This chore appears for every active family member and is done once per period.</p>
-            )}
-            <label className="check-row">
-              <input
-                type="checkbox"
-                checked={choreDraft.alert_if_overdue === 1}
-                onChange={(event) => onChoreDraftChange({ ...choreDraft, alert_if_overdue: event.target.checked ? 1 : 0 })}
-              />
-              Track overdue
-            </label>
-            <label className="check-row">
-              <input
-                type="checkbox"
-                checked={choreDraft.needs_reminder === 1}
-                onChange={(event) => onChoreDraftChange({ ...choreDraft, needs_reminder: event.target.checked ? 1 : 0 })}
-              />
-              Needs reminder
-            </label>
+            <p className="empty-state">Anyone can log any chore, as many times a day as they like.</p>
             <label className="check-row">
               <input
                 type="checkbox"
@@ -2157,10 +2275,6 @@ function AdminView({
               <div className="chore-grid-header" aria-hidden="true">
                 <span>Name</span>
                 <span>Description</span>
-                <span>Frequency</span>
-                <span>Assignment</span>
-                <span>Overdue</span>
-                <span>Reminder</span>
                 <span>Feeds fish</span>
                 <span>Active</span>
                 <span>Actions</span>
@@ -2169,10 +2283,6 @@ function AdminView({
                 <article key={chore.id} className="chore-grid-row">
                   <strong>{chore.name}</strong>
                   <span>{chore.description || 'None'}</span>
-                  <span>{frequencyLabel(chore.frequency_type)}</span>
-                  <span>{assignmentLabel(chore, members)}</span>
-                  <span>{chore.alert_if_overdue ? 'Yes' : 'No'}</span>
-                  <span>{chore.needs_reminder ? 'Yes' : 'No'}</span>
                   <span>{chore.feeds_aquarium ? 'Yes' : 'No'}</span>
                   <span>{chore.active ? 'Yes' : 'No'}</span>
                   <div className="chore-grid-actions">
@@ -2183,12 +2293,12 @@ function AdminView({
                           id: chore.id,
                           name: chore.name,
                           description: chore.description ?? '',
-                          frequency_type: chore.frequency_type,
-                          assignment_mode: chore.assignment_mode ?? 'household_anyone',
-                          assignment_member_ids: parseAssignmentMemberIds(chore),
-                          assigned_member_id: parseAssignmentMemberIds(chore)[0] ?? '',
-                          alert_if_overdue: chore.alert_if_overdue,
-                          needs_reminder: chore.needs_reminder,
+                          frequency_type: 'as_needed',
+                          assignment_mode: 'household_anyone',
+                          assignment_member_ids: [],
+                          assigned_member_id: '',
+                          alert_if_overdue: 0,
+                          needs_reminder: 0,
                           feeds_aquarium: chore.feeds_aquarium ?? 1,
                           active: chore.active,
                         })
@@ -2346,6 +2456,7 @@ function AdminView({
                   onAquariumConfigDraftChange({ ...aquariumConfigDraft, egg_incubation_minutes: Number(event.target.value) })
                 }
               />
+              <small>Earliest an egg may hatch. The hatch itself always waits for the next 6-8pm window.</small>
             </label>
             <label>
               Baby growth days
@@ -2420,76 +2531,26 @@ function getCompletionCountsByChore(history: Completion[]) {
 }
 
 function choreMeta(chore: Chore) {
-  const assigned = chore.responsible_member_name
-    ? ` · for ${chore.responsible_member_name}`
-    : chore.assignment_mode === 'household_anyone'
-      ? ' · household'
-      : chore.assigned_member_name
-        ? ` · assigned to ${chore.assigned_member_name}`
-        : ''
-  const lastDone = chore.last_completed_at
-    ? ` · last by ${chore.last_completed_by ?? 'someone'} ${relativeDate(chore.last_completed_at)}`
-    : ''
-  const status = chore.is_overdue ? 'Overdue' : chore.is_due ? 'Due' : 'Current'
-
-  return `${frequencyLabel(chore.frequency_type)} · ${status}${assigned}${lastDone}`
+  if (!chore.last_completed_at) return 'Not done yet'
+  return `Last done by ${chore.last_completed_by ?? 'someone'} ${relativeDate(chore.last_completed_at)}`
 }
 
 function choreAvatarId(chore: Chore) {
-  return chore.responsible_member_avatar_id ?? chore.assigned_member_avatar_id ?? chore.last_completed_by_avatar_id ?? null
+  return chore.last_completed_by_avatar_id ?? null
 }
 
 function choreAvatarName(chore: Chore) {
-  return chore.responsible_member_name ?? chore.assigned_member_name ?? chore.last_completed_by ?? 'Household'
+  return chore.last_completed_by ?? 'Household'
 }
 
 function choreKey(chore: Chore) {
-  return `${chore.id}-${chore.responsible_member_id ?? 'household'}`
+  return String(chore.id)
 }
 
-function parseAssignmentMemberIds(chore: Chore) {
-  if (chore.assignment_member_ids) {
-    return chore.assignment_member_ids
-      .split(',')
-      .map((id) => Number(id))
-      .filter((id) => Number.isInteger(id) && id > 0)
-  }
-
-  return chore.assigned_member_id ? [chore.assigned_member_id] : []
-}
-
-function assignmentLabel(chore: Chore, members: Member[]) {
-  const assignedMembers = parseAssignmentMemberIds(chore)
-    .map((id) => members.find((member) => member.id === id))
-    .filter((member): member is Member => Boolean(member))
-    .map(displayFamilyMemberForSetup)
-
-  if (chore.assignment_mode === 'household_anyone') return 'Anyone once'
-  if (chore.assignment_mode === 'assigned_individual') {
-    return assignedMembers[0] || chore.assigned_member_name || 'One person'
-  }
-  return assignedMembers.length > 0 ? assignedMembers.join(', ') : chore.assignment_member_names || 'Selected people'
-}
-
+// One alphabetical list, so every chore stays in the same place on screen no
+// matter who has done what today.
 function sortChoresForHousehold(items: Chore[]) {
-  return [...items].sort((left, right) => chorePriority(left) - chorePriority(right) || left.name.localeCompare(right.name))
-}
-
-function chorePriority(chore: Chore) {
-  let priority = 0
-  if (chore.is_overdue) priority -= 100
-  if (chore.is_due) priority -= 50
-  if (chore.needs_reminder) priority -= 10
-  if (!chore.last_completed_at) priority -= 5
-  if (chore.last_completed_at && relativeDate(chore.last_completed_at) === 'today') priority += 50
-  return priority
-}
-
-function frequencyLabel(frequency: FrequencyType) {
-  if (frequency === 'as_needed') return 'As needed'
-  if (frequency === 'weekdays') return 'Weekdays'
-  if (frequency === 'weekends') return 'Weekends'
-  return frequency[0].toUpperCase() + frequency.slice(1)
+  return [...items].sort((left, right) => left.name.localeCompare(right.name))
 }
 
 function setupSectionTitle(section: 'menu' | 'reports' | 'members' | 'chores' | 'notes' | 'aquarium' | 'texts' | 'settings' | 'backup' | 'stories') {

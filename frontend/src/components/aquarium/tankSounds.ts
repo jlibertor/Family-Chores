@@ -1,0 +1,198 @@
+// The tank's sound library: one cue per moment, several takes per cue.
+//
+// Every clip under /sounds/fish/ is level-matched to -16 LUFS (true peak
+// <= -1 dBFS) by scripts in docs/features/TANK_SOUND_SHOPPING_LIST.md, so the
+// `volume` on each cue is a real mix decision, not a correction for a loud
+// or quiet file. Takes are chosen at random but never repeat back-to-back,
+// so a cue with four takes cycles through all of them before anything
+// repeats twice in a row.
+//
+// Pure helpers (`pickTake`, `tankCue`, `tankCueSources`) are DOM-free so the
+// registry can be unit-tested with `node --test`; the player at the bottom is
+// the only part that touches `Audio`.
+
+export type TankCueId =
+  | 'tank-bubble'
+  | 'phone-buzz'
+  | 'feed-splash'
+  | 'feeder-shake'
+  | 'fish-content-sigh'
+  | 'fish-delight'
+  | 'small-creature-happy'
+  | 'hungry-complaint'
+  | 'tank-grumble'
+  | 'hook-armed-dun'
+  | 'fish-caught-oops'
+  | 'pearl-shimmer'
+  | 'coin-clink'
+  | 'boot-splodge'
+  | 'conga-whistle'
+  | 'mermaid-call'
+  | 'sheldon-scrub'
+  | 'sheldon-sparkle'
+  | 'periscope-creak'
+  | 'egg-arrives'
+  | 'egg-crack'
+  | 'hatch-debut'
+  | 'rave-cheer'
+
+export type TankCue = {
+  id: TankCueId
+  /** Short name for the sound board. */
+  label: string
+  /** When the tank plays it — shown on the sound board so a take can be judged in context. */
+  when: string
+  /** File names under /sounds/fish/. */
+  files: readonly string[]
+  /** Default playback volume (0..1) against the -16 LUFS masters. */
+  volume: number
+}
+
+function takes(base: string, count: number): string[] {
+  return Array.from({ length: count }, (_, index) => `${base}-${index + 1}.mp3`)
+}
+
+export const tankCues: readonly TankCue[] = [
+  { id: 'tank-bubble', label: 'Tank bubbles', when: 'Ambient, every few minutes', files: takes('aquarium-tank-bubble', 4), volume: 0.11 },
+  { id: 'phone-buzz', label: 'Phone buzz', when: 'A text from Benny arrives', files: ['cell-phone-buzzing.mp3'], volume: 0.34 },
+  { id: 'feed-splash', label: 'Feeding splash', when: 'A chore feeds the fish', files: takes('fish-feeding', 4), volume: 0.3 },
+  { id: 'feeder-shake', label: 'Food shaker', when: 'Each tap of the celebration feeder', files: takes('feeder-shake', 4), volume: 0.34 },
+  { id: 'fish-content-sigh', label: 'Content sigh', when: 'A few seconds after a feed', files: [...takes('fish-content-sigh', 4), 'fish-happy-now-1.mp3'], volume: 0.3 },
+  { id: 'fish-delight', label: 'Happy hum', when: 'Happy tank, every minute or so', files: takes('fish-delight', 4), volume: 0.34 },
+  { id: 'small-creature-happy', label: 'Little cheer', when: 'Happy tank (alternate), pearl, conga', files: takes('small-creature-happy', 4), volume: 0.4 },
+  { id: 'hungry-complaint', label: 'Hungry complaint', when: 'Peckish or hungry tank', files: takes('hungry-fish', 4), volume: 0.28 },
+  { id: 'tank-grumble', label: 'Grumble', when: 'Hungry, very hungry or starving tank', files: takes('tank-grumble', 4), volume: 0.31 },
+  { id: 'hook-armed-dun', label: 'Hook: dun-dunnn', when: 'A baited hook that could take a fish', files: takes('hook-armed-dun', 4), volume: 0.38 },
+  { id: 'fish-caught-oops', label: 'Hook: fish caught', when: 'The hook lifts a fish out', files: takes('fish-caught-oops', 4), volume: 0.45 },
+  { id: 'pearl-shimmer', label: 'Disco pearl', when: 'Tank surprise: pearl', files: takes('pearl-shimmer', 4), volume: 0.42 },
+  { id: 'coin-clink', label: 'Gold coin', when: 'Tank surprise: doubloon', files: takes('coin-clink', 4), volume: 0.5 },
+  { id: 'boot-splodge', label: 'Old boot', when: 'Tank surprise: boot', files: takes('boot-splodge', 4), volume: 0.4 },
+  { id: 'conga-whistle', label: 'Conga whistle', when: 'The conga line forms', files: takes('conga-whistle', 1), volume: 0.4 },
+  { id: 'mermaid-call', label: 'Mermaid call', when: 'The mermaid drifts in', files: takes('mermaid-call', 4), volume: 0.32 },
+  { id: 'sheldon-scrub', label: 'Sheldon scrubs', when: 'Sheldon starts on a smudge; a kid taps one', files: takes('sheldon-scrub', 2), volume: 0.26 },
+  { id: 'sheldon-sparkle', label: 'Sheldon: clean glass', when: 'Sheldon finishes the glass', files: takes('sheldon-sparkle', 1), volume: 0.38 },
+  { id: 'periscope-creak', label: 'Sub surfaces', when: 'The submarine grinds up out of the sand', files: takes('periscope-creak', 4), volume: 0.3 },
+  { id: 'egg-arrives', label: 'Egg arrives', when: 'A new egg settles on the sand', files: takes('egg-arrives', 4), volume: 0.36 },
+  { id: 'egg-crack', label: 'Egg cracks', when: 'Hatch ceremony: the shell splits', files: takes('egg-crack', 4), volume: 0.45 },
+  { id: 'hatch-debut', label: 'Newborn peep', when: 'Hatch ceremony: the newborn rises', files: takes('hatch-debut', 4), volume: 0.5 },
+  { id: 'rave-cheer', label: 'Rave cheer', when: 'The disco ball lights up', files: takes('rave-cheer', 4), volume: 0.45 },
+]
+
+const cuesById = new Map<TankCueId, TankCue>(tankCues.map((cue) => [cue.id, cue]))
+
+export function tankCue(id: TankCueId): TankCue {
+  const cue = cuesById.get(id)
+  if (!cue) throw new Error(`Unknown tank cue: ${id}`)
+  return cue
+}
+
+export function tankCueSources(cue: TankCue): string[] {
+  return cue.files.map((file) => `/sounds/fish/${file}`)
+}
+
+export function allTankSources(): string[] {
+  return tankCues.flatMap(tankCueSources)
+}
+
+/**
+ * Choose the next take: uniform over the takes, except that the take played
+ * last time is skipped whenever there is more than one. `random` is injected
+ * so tests can pin it.
+ */
+export function pickTake(count: number, previous: number | null, random: () => number = Math.random): number {
+  if (count <= 1) return 0
+  if (previous === null || previous < 0 || previous >= count) {
+    return Math.min(count - 1, Math.floor(random() * count))
+  }
+  // Draw from the other count-1 takes, then map past the previous index.
+  const draw = Math.min(count - 2, Math.floor(random() * (count - 1)))
+  return draw >= previous ? draw + 1 : draw
+}
+
+// ---- Player ---------------------------------------------------------------
+
+const audioCache = new Map<string, HTMLAudioElement>()
+const lastTakeByCue = new Map<TankCueId, number>()
+let unlocked = false
+let unlockInFlight = false
+
+function getAudio(source: string) {
+  let audio = audioCache.get(source)
+  if (!audio) {
+    audio = new Audio(source)
+    audio.preload = 'auto'
+    audioCache.set(source, audio)
+  }
+  return audio
+}
+
+/**
+ * Browsers block audio until the page has been touched once. On the first
+ * pointer event every clip gets a silent play/pause so later, untouched
+ * moments (a hook at 3 pm, a grumble at bedtime) can still make a sound.
+ */
+export function unlockTankAudio() {
+  if (unlocked || unlockInFlight || typeof Audio === 'undefined') return
+  unlockInFlight = true
+  const sources = allTankSources()
+  let unlockedCount = 0
+  let settledCount = 0
+
+  for (const source of sources) {
+    const audio = getAudio(source)
+    const originalMuted = audio.muted
+    const originalVolume = audio.volume
+    audio.muted = true
+    audio.volume = 0
+    void audio
+      .play()
+      .then(() => {
+        unlockedCount += 1
+        audio.pause()
+        audio.currentTime = 0
+        audio.muted = originalMuted
+        audio.volume = originalVolume
+      })
+      .catch(() => {
+        audio.muted = originalMuted
+        audio.volume = originalVolume
+      })
+      .finally(() => {
+        settledCount += 1
+        if (settledCount !== sources.length) return
+        unlocked = unlockedCount > 0
+        unlockInFlight = false
+      })
+  }
+}
+
+export type PlayTankCueOptions = {
+  /** Absolute volume (0..1); replaces the cue's default. */
+  volume?: number
+  /** Multiplier on the cue's default volume; ignored when `volume` is set. */
+  scale?: number
+}
+
+/** Play one take of a cue. Never throws; a blocked or missing file is silent. */
+export function playTankCue(id: TankCueId, options: PlayTankCueOptions = {}) {
+  if (typeof Audio === 'undefined') return
+  const cue = tankCue(id)
+  const sources = tankCueSources(cue)
+  const take = pickTake(sources.length, lastTakeByCue.get(id) ?? null)
+  lastTakeByCue.set(id, take)
+  const requested = options.volume ?? cue.volume * (options.scale ?? 1)
+  const volume = Math.min(1, Math.max(0, requested))
+
+  try {
+    const audio = getAudio(sources[take])
+    audio.pause()
+    audio.currentTime = 0
+    audio.volume = volume
+    audio.muted = false
+    void audio.play().catch(() => {
+      // Autoplay may still be blocked before the first touch; stay silent.
+    })
+  } catch {
+    // Audio is garnish. Never let it take the tank down with it.
+  }
+}

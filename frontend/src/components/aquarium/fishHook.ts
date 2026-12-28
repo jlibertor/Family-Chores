@@ -8,13 +8,29 @@ export type FishHookProfile = {
 
 const minuteMs = 60_000
 
+// captureChance here is the *base* per-baited-cycle chance for a comfortably
+// populated tank; the Worker owns the real roll and adds a crowding bonus
+// (+6% per fish over 8, capped at 60%). The client only needs to know whether
+// a cycle CAN take a fish (captureChance > 0) so it asks the server, and the
+// cycleMs values must match the Worker's so both derive the same cycleKey.
+// Since 2026-08-16 a merely hungry tank (one chore done) can lose a fish too.
 export const fishHookProfiles: Readonly<Record<FishHookMood, FishHookProfile | null>> = {
   happy: null,
   content: null,
   peckish: { cycleMs: 15 * minuteMs, wormChance: 0, captureChance: 0 },
-  hungry: { cycleMs: 10 * minuteMs, wormChance: 0.75, captureChance: 0 },
+  hungry: { cycleMs: 10 * minuteMs, wormChance: 0.75, captureChance: 0.05 },
   very_hungry: { cycleMs: 7 * minuteMs, wormChance: 1, captureChance: 0.1 },
-  sad: { cycleMs: 5 * minuteMs, wormChance: 1, captureChance: 0.25 },
+  sad: { cycleMs: 5 * minuteMs, wormChance: 1, captureChance: 0.2 },
+}
+
+// Captures only happen in the evening (local time, from this hour until
+// midnight): morning/overnight hunger never costs a fish. The Worker enforces
+// the same rule; the client mirrors it so the hook only LOOKS dangerous when
+// it actually is.
+export const fishHookCaptureOpensAtHour = 17
+
+export function isFishHookCaptureWindowOpen(wallClockTime: number, localHour = new Date(wallClockTime).getHours()) {
+  return localHour >= fishHookCaptureOpensAtHour
 }
 
 // Kept as the default/longest active interval for callers that need a reference value.
@@ -58,6 +74,7 @@ export function getAutomaticFishHookCycle(
   mood: FishHookMood,
   currentCycle: AutomaticFishHookCycle | null,
   random: () => number = Math.random,
+  localHour: number = new Date(wallClockTime).getHours(),
 ): AutomaticFishHookCycle | null {
   const profile = getFishHookProfile(mood)
   if (!profile) return null
@@ -69,8 +86,8 @@ export function getAutomaticFishHookCycle(
   const hasWorm = profile.wormChance >= 1
     || (profile.wormChance > 0 && random() < profile.wormChance)
   // The Worker owns the authoritative capture roll. The client only marks
-  // severe baited hooks as capable of asking for that idempotent server result.
-  const canTakeFish = hasWorm && profile.captureChance > 0
+  // evening baited hooks as capable of asking for that idempotent server result.
+  const canTakeFish = hasWorm && profile.captureChance > 0 && isFishHookCaptureWindowOpen(wallClockTime, localHour)
 
   return {
     cycleKey,

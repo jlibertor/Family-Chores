@@ -1,0 +1,93 @@
+/* Test-mode sound board (see TankSoundBoard.tsx). Lives inside
+   .aquarium-test-actions, so it inherits the row's button sizing. */
+
+.aquarium-sound-board {
+  position: relative;
+}
+
+.aquarium-sound-board-panel {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 12;
+  width: min(560px, calc(100vw - 48px));
+  max-height: min(62vh, 520px);
+  overflow: auto;
+  padding: 12px 14px 14px;
+  border-radius: 14px;
+  background: rgba(6, 30, 46, 0.94);
+  color: #f3fbff;
+  box-shadow: 0 14px 40px rgba(0, 0, 0, 0.35);
+  text-align: left;
+}
+
+.aquarium-sound-board-hint {
+  margin: 0 0 8px;
+  font-size: 0.78rem;
+  color: #b9dcea;
+}
+
+.aquarium-sound-board-panel h4 {
+  margin: 10px 0 4px;
+  font-size: 0.74rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #7fd0ec;
+}
+
+.aquarium-sound-board-panel ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.aquarium-sound-board-panel li {
+  display: grid;
+  grid-template-columns: 34px minmax(120px, 0.7fr) 1.3fr;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 4px;
+  border-radius: 8px;
+}
+
+.aquarium-sound-board-panel li.playing {
+  background: rgba(127, 208, 236, 0.16);
+}
+
+.aquarium-test-actions .aquarium-sound-board-panel li button {
+  min-height: 28px;
+  width: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: #1fa3d6;
+  color: #ffffff;
+  font-size: 0.8rem;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.aquarium-test-actions .aquarium-sound-board-panel li button:hover {
+  background: #4fc0ea;
+}
+
+.aquarium-sound-board-name {
+  font-size: 0.86rem;
+  font-weight: 600;
+}
+
+.aquarium-sound-board-meta {
+  font-size: 0.74rem;
+  color: #b9dcea;
+}
+
+@media (max-width: 640px) {
+  .aquarium-sound-board-panel li {
+    grid-template-columns: 34px 1fr;
+  }
+
+  .aquarium-sound-board-meta {
+    grid-column: 2;
+  }
+}
