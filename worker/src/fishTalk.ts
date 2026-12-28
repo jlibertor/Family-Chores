@@ -57,6 +57,9 @@ export type OpenAiVoiceUsage = {
   audioOutTokens: number;
 };
 
+/** OpenAI's event stream for a streamed audio answer, passed to the page as it is. */
+export type OpenAiStream = { ok: true; body: ReadableStream<Uint8Array> };
+
 /** The OpenAI calls the lab makes. Built by ./fishTalkOpenAi.ts when a key exists. */
 export interface FishTalkOpenAi {
   models: { voice: string; transcription: string; reply: string };
@@ -66,6 +69,10 @@ export interface FishTalkOpenAi {
     voice: string;
     style: string;
   }): Promise<{ ok: true; audio: string; format: "mp3"; spoken: string; usage: OpenAiVoiceUsage } | OpenAiFailure>;
+  /** The same line, streamed as OpenAI's own events while it is being said. */
+  speakStream(input: { text: string; voice: string; style: string }): Promise<OpenAiStream | OpenAiFailure>;
+  /** The voice model answering out loud itself, streamed: one call where a reply and a voice were two. */
+  replyStream(input: { system: string; messages: ChatMessage[]; voice: string }): Promise<OpenAiStream | OpenAiFailure>;
   transcribe(wav: Uint8Array): Promise<{ ok: true; text: string } | OpenAiFailure>;
   reply(
     system: string,
@@ -260,7 +267,7 @@ export function cleanSpeakerName(value: unknown): string | null {
  */
 export function buildFishSystemPrompt(
   fish: FishId,
-  options: { speaker?: string | null; bystanders?: boolean } = {},
+  options: { speaker?: string | null; bystanders?: boolean; voiceStyle?: string | null } = {},
 ): string {
   const character = fishCharacters[fish];
   const speaker = cleanSpeakerName(options.speaker);
@@ -271,11 +278,17 @@ export function buildFishSystemPrompt(
   const bystanders = options.bystanders
     ? "\n- Other people are within earshot. Keep it general and don't bring up anything personal."
     : "";
+  // Null: the reply is text that a separate voice reads. A string (even an empty one): the model speaks it itself.
+  const voiceStyle = typeof options.voiceStyle === "string" ? cleanVoiceStyle(options.voiceStyle) : null;
 
   return [
     `You are ${character.name}, a ${character.species} who lives in a family's kitchen aquarium. ` +
-      "Your words are spoken aloud through a tablet beside the tank, so write what should be heard, not read.",
+      (voiceStyle === null
+        ? "Your words are spoken aloud through a tablet beside the tank, so write what should be heard, not read."
+        : "You are speaking out loud, in character, through a tablet beside the tank."),
     character.persona,
+    // Only a model that speaks for itself gets a direction for its voice.
+    ...(voiceStyle ? [`How your voice sounds, in every reply: ${voiceStyle}`] : []),
     // A few lines in the voice, which a small model holds better than adjectives.
     ["You sound like this (the manner, not lines to repeat):", ...character.soundsLike.map((line) => `- ${line}`)].join(
       "\n",
@@ -566,14 +579,21 @@ async function status(env: FishTalkEnv, now: number, deps: FishTalkDeps): Promis
   });
 }
 
+/** A streamed OpenAI answer: its events go to the page as they arrive. */
+const eventStream = (body: ReadableStream<Uint8Array>) =>
+  new Response(body, { headers: { ...noStore, "Content-Type": "text/event-stream" } });
+
 /**
  * An OpenAI voice. Answers as JSON, not bytes: the clip in base64, the words
- * the model actually said (it can stray from the line) and what it cost.
+ * the model actually said (it can stray from the line) and what it cost. With
+ * `stream` it answers with OpenAI's event stream instead, so the line can be
+ * heard while it is still being said.
  */
 async function speakWithOpenAi(
   text: string,
   voice: string,
   style: unknown,
+  streamed: boolean,
   env: FishTalkEnv,
   deps: FishTalkDeps,
 ): Promise<Response> {
@@ -581,6 +601,11 @@ async function speakWithOpenAi(
   if (!openai) return fail(503, providerNotSetUp("openai"));
   const id = voice.slice(OPENAI_VOICE_PREFIX.length);
   if (!openai.voices.some((entry) => entry.id === id)) return fail(400, "Unknown voice.");
+
+  if (streamed) {
+    const stream = await openai.speakStream({ text, voice: id, style: cleanVoiceStyle(style) });
+    return stream.ok ? eventStream(stream.body) : openAiFailed(stream);
+  }
 
   const result = await openai.speak({ text, voice: id, style: cleanVoiceStyle(style) });
   if (!result.ok) return openAiFailed(result);
@@ -601,7 +626,7 @@ async function speak(body: Record<string, unknown>, env: FishTalkEnv, deps: Fish
     return fail(400, `Keep spoken lines to ${fishTalkLimits.speakChars} characters.`);
   }
   if (typeof body.voice === "string" && body.voice.startsWith(OPENAI_VOICE_PREFIX)) {
-    return speakWithOpenAi(text, body.voice, body.style, env, deps);
+    return speakWithOpenAi(text, body.voice, body.style, body.stream === true, env, deps);
   }
 
   if (!env.AI) return fail(503, "Cloud voice is not set up: the Worker has no AI binding.");
@@ -921,11 +946,24 @@ async function reply(body: Record<string, unknown>, env: FishTalkEnv, deps: Fish
   }
 
   const fish = body.fish;
-  const system = buildFishSystemPrompt(fish, {
-    speaker: typeof body.speaker === "string" ? body.speaker : null,
-    bystanders: body.bystanders === true,
-  });
+  const speaker = typeof body.speaker === "string" ? body.speaker : null;
+  const bystanders = body.bystanders === true;
   const messages = toClaudeMessages(body.history, text);
+
+  // `spoken` asks the OpenAI voice to answer out loud itself: one streamed call, no separate reply model.
+  if (body.spoken !== undefined) {
+    const spoken = body.spoken as { voice?: unknown; style?: unknown } | null;
+    const openai = openAiAvailable(env) ? deps.openai : undefined;
+    if (!openai) return fail(503, providerNotSetUp("openai"));
+    const voice = typeof spoken?.voice === "string" ? spoken.voice : "";
+    const id = voice.startsWith(OPENAI_VOICE_PREFIX) ? voice.slice(OPENAI_VOICE_PREFIX.length) : "";
+    if (!openai.voices.some((entry) => entry.id === id)) return fail(400, "Unknown voice.");
+    const system = buildFishSystemPrompt(fish, { speaker, bystanders, voiceStyle: cleanVoiceStyle(spoken?.style) });
+    const stream = await openai.replyStream({ system, messages, voice: id });
+    return stream.ok ? eventStream(stream.body) : openAiFailed(stream);
+  }
+
+  const system = buildFishSystemPrompt(fish, { speaker, bystanders });
 
   const provider = chooseReplyProvider(env, body.provider);
   if (provider === "openai") return replyWithOpenAi(env, fish, system, messages, deps);

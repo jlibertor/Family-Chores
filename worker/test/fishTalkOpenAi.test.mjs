@@ -4,6 +4,7 @@ import test, { beforeEach } from 'node:test'
 import {
   FISH_TALK_PREFIX,
   OPENAI_VOICE_PREFIX,
+  buildFishSystemPrompt,
   chooseReplyProvider,
   chooseTranscriptionProvider,
   cleanVoiceStyle,
@@ -15,6 +16,7 @@ import {
   OPENAI_REPLY_MODEL,
   OPENAI_TRANSCRIPTION_MODEL,
   OPENAI_VOICE_MODEL,
+  SPOKEN_TOKEN_LIMIT,
   createFishTalkOpenAi,
   openAiVoices,
   readAloudPrompt,
@@ -397,4 +399,172 @@ test('OpenAI calls count against the same daily limit', async () => {
   assert.equal((await speak()).status, 200)
   assert.equal((await speak()).status, 429)
   assert.equal(openai.requests.length, 2)
+})
+
+// ---------------------------------------------------------------- streamed
+
+const events =
+  'data: {"choices":[{"index":0,"delta":{"audio":{"transcript":"Oh"}}}],"usage":null}\n\n' +
+  'data: {"choices":[{"index":0,"delta":{"audio":{"data":"AAAA"}}}],"usage":null}\n\n' +
+  'data: {"choices":[],"usage":{"prompt_tokens":116,"completion_tokens":64}}\n\n' +
+  'data: [DONE]\n\n'
+
+/** A stand-in for api.openai.com that answers with an event stream, or refuses with `status`. */
+function fakeStream(status = 200, error = { message: 'No.', code: 'bad_request' }) {
+  const requests = []
+  const fetchImpl = async (url, init) => {
+    requests.push({ url: String(url), headers: new Headers(init.headers), body: JSON.parse(init.body) })
+    return status === 200
+      ? new Response(events, { headers: { 'content-type': 'text/event-stream' } })
+      : new Response(JSON.stringify({ error }), { status, headers: { 'content-type': 'application/json' } })
+  }
+  return { requests, client: createFishTalkOpenAi(key, { fetch: fetchImpl }) }
+}
+
+test("a streamed line is asked for as raw samples, and OpenAI's events reach the page untouched", async () => {
+  const { requests, client } = fakeStream()
+  const response = await call(
+    post('speak', { text: '  Oh! Hi!  Is it feeding time? ', voice: 'openai:coral', style: 'Tiny and squeaky.', stream: true }),
+    enabled,
+    { openai: client },
+  )
+  assert.equal(response.status, 200)
+  assert.match(response.headers.get('content-type'), /^text\/event-stream/)
+  assert.equal(response.headers.get('cache-control'), 'no-store')
+  assert.equal(await response.text(), events)
+
+  assert.equal(requests.length, 1)
+  const sent = requests[0]
+  assert.equal(sent.url, 'https://api.openai.com/v1/chat/completions')
+  assert.equal(sent.headers.get('authorization'), `Bearer ${key}`)
+  assert.equal(sent.body.model, OPENAI_VOICE_MODEL)
+  assert.equal(sent.body.stream, true)
+  assert.deepEqual(sent.body.stream_options, { include_usage: true })
+  assert.deepEqual(sent.body.modalities, ['text', 'audio'])
+  // Raw samples are the only audio OpenAI streams.
+  assert.deepEqual(sent.body.audio, { voice: 'coral', format: 'pcm16' })
+  assert.equal(sent.body.max_completion_tokens, SPOKEN_TOKEN_LIMIT)
+  assert.deepEqual(sent.body.messages, [
+    { role: 'system', content: readAloudPrompt('Tiny and squeaky.') },
+    { role: 'user', content: 'Oh! Hi! Is it feeding time?' },
+  ])
+})
+
+test("the OpenAI voice can answer for itself: the fish's rules and its voice go in, a stream comes out", async () => {
+  const { requests, client } = fakeStream()
+  const response = await call(
+    post('reply', {
+      fish: 'benny',
+      speaker: 'Dad',
+      text: ' Did you  sleep well? ',
+      history: [
+        { role: 'user', text: 'Good morning.' },
+        { role: 'fish', text: 'Morning, Dad!' },
+      ],
+      bystanders: false,
+      spoken: { voice: 'openai:coral', style: 'Tiny,\nexcitable and squeaky.' },
+    }),
+    enabled,
+    { openai: client },
+  )
+  assert.equal(response.status, 200)
+  assert.match(response.headers.get('content-type'), /^text\/event-stream/)
+  assert.equal(await response.text(), events)
+
+  assert.equal(requests.length, 1)
+  const sent = requests[0].body
+  // One call to the voice model: no reply model is asked.
+  assert.equal(sent.model, OPENAI_VOICE_MODEL)
+  assert.equal(sent.stream, true)
+  assert.deepEqual(sent.audio, { voice: 'coral', format: 'pcm16' })
+  assert.equal(sent.reasoning_effort, undefined)
+  const [system, ...rest] = sent.messages
+  assert.equal(system.role, 'system')
+  assert.equal(system.content, buildFishSystemPrompt('benny', { speaker: 'Dad', voiceStyle: 'Tiny, excitable and squeaky.' }))
+  assert.match(system.content, /You are Benny/)
+  assert.match(system.content, /speaking out loud/)
+  assert.match(system.content, /How your voice sounds, in every reply: Tiny, excitable and squeaky\./)
+  assert.match(system.content, /You are talking with Dad/)
+  assert.deepEqual(rest, [
+    { role: 'user', content: 'Good morning.' },
+    { role: 'assistant', content: 'Morning, Dad!' },
+    { role: 'user', content: 'Did you sleep well?' },
+  ])
+})
+
+test('the rules say whether the fish writes words for a voice or speaks them itself', () => {
+  const written = buildFishSystemPrompt('pufferfish', { speaker: 'Mom' })
+  assert.match(written, /write what should be heard, not read/)
+  assert.ok(!written.includes('How your voice sounds'))
+  assert.ok(!written.includes('speaking out loud'))
+
+  // An empty direction still means the model speaks for itself.
+  const spoken = buildFishSystemPrompt('pufferfish', { speaker: 'Mom', voiceStyle: '' })
+  assert.match(spoken, /speaking out loud/)
+  assert.ok(!spoken.includes('How your voice sounds'))
+  assert.ok(!spoken.includes('write what should be heard'))
+
+  const directed = buildFishSystemPrompt('pufferfish', { bystanders: true, voiceStyle: `Flat\u0007 and dry. ${'x'.repeat(600)}` })
+  const line = directed.split('\n').find((entry) => entry.startsWith('How your voice sounds'))
+  assert.ok(line.startsWith('How your voice sounds, in every reply: Flat and dry. xxx'))
+  assert.equal(line.length, 'How your voice sounds, in every reply: '.length + fishTalkLimits.styleChars)
+  // Everything else about the fish is the same either way.
+  assert.match(directed, /Other people are within earshot/)
+  assert.match(directed, /These rules hold for the whole conversation/)
+})
+
+test('a spoken reply needs the key and a known OpenAI voice, and never falls back to another service', async () => {
+  const { requests, client } = fakeStream()
+  const ask = (spoken, env = enabled, deps = { openai: client }) =>
+    call(post('reply', { fish: 'benny', speaker: 'Dad', text: 'Hello', history: [], bystanders: false, spoken }), env, deps)
+
+  const noKey = await ask({ voice: 'openai:coral', style: '' }, { FISH_TALK_ENABLED: 'true' }, {})
+  assert.equal(noKey.status, 503)
+  assert.match((await noKey.json()).error, /OPENAI_API_KEY/)
+
+  for (const spoken of [{ voice: 'openai:nobody', style: '' }, { voice: 'helena', style: '' }, { style: 'Squeaky' }, null, 'coral']) {
+    const response = await ask(spoken)
+    assert.equal(response.status, 400, JSON.stringify(spoken))
+    assert.equal((await response.json()).error, 'Unknown voice.')
+  }
+  assert.equal(requests.length, 0)
+})
+
+test('a streamed call that OpenAI turns down comes back as a plain message, not a stream', async () => {
+  const broke = fakeStream(429, { message: 'You exceeded your current quota.', code: 'insufficient_quota', type: 'insufficient_quota' })
+  const line = await call(post('speak', { text: 'Hi', voice: 'openai:ash', style: '', stream: true }), enabled, { openai: broke.client })
+  assert.equal(line.status, 429)
+  assert.match(line.headers.get('content-type'), /application\/json/)
+  const body = await line.json()
+  assert.equal(body.error, 'The OpenAI account has no credit left for this key.')
+  assert.ok(!JSON.stringify(body).includes(key))
+
+  const down = fakeStream(500, { message: 'The server had an error.' })
+  const reply = await call(
+    post('reply', { fish: 'pufferfish', speaker: null, text: 'Hello', history: [], bystanders: true, spoken: { voice: 'openai:ash', style: '' } }),
+    enabled,
+    { openai: down.client },
+  )
+  assert.equal(reply.status, 502)
+  assert.match((await reply.json()).error, /The voice failed at OpenAI \(500\)/)
+
+  const unreachable = createFishTalkOpenAi(key, {
+    fetch: async () => {
+      throw new Error('network down')
+    },
+  })
+  const lost = await call(post('speak', { text: 'Hi', voice: 'openai:ash', style: '', stream: true }), enabled, { openai: unreachable })
+  assert.equal(lost.status, 504)
+})
+
+test('streamed calls count against the same daily limit', async () => {
+  const { requests, client } = fakeStream()
+  const env = { ...enabled, FISH_TALK_DAILY_LIMIT: '2' }
+  const ask = () => call(post('speak', { text: 'Hi', voice: 'openai:coral', style: '', stream: true }), env, { openai: client })
+  assert.equal((await ask()).status, 200)
+  assert.equal((await ask()).status, 200)
+  const third = await ask()
+  assert.equal(third.status, 429)
+  assert.match((await third.json()).error, /daily limit of 2 calls/)
+  assert.equal(requests.length, 2)
 })

@@ -6,6 +6,8 @@
 //   hearing   WAV   -> POST /v1/audio/transcriptions  (gpt-transcribe)
 //   replies   text  -> POST /v1/chat/completions      (gpt-6-luna)
 //   voice     text  -> POST /v1/chat/completions      (gpt-audio-1.5, audio out)
+//   spoken    text  -> POST /v1/chat/completions      (gpt-audio-1.5, streamed:
+//                                                      the reply said out loud)
 //
 // The voice does not use /v1/audio/speech: every model behind that endpoint
 // shuts down on 2027-01-06 (https://developers.openai.com/api/docs/deprecations,
@@ -21,6 +23,9 @@ import type { ChatMessage, FishTalkOpenAi, OpenAiFailure, OpenAiVoiceUsage } fro
 export const OPENAI_VOICE_MODEL = "gpt-audio-1.5";
 export const OPENAI_TRANSCRIPTION_MODEL = "gpt-transcribe";
 export const OPENAI_REPLY_MODEL = "gpt-6-luna";
+
+/** Text and audio tokens together. About 26 audio tokens make a second of speech. */
+export const SPOKEN_TOKEN_LIMIT = 700;
 
 const CHAT_URL = "https://api.openai.com/v1/chat/completions";
 const TRANSCRIPTION_URL = "https://api.openai.com/v1/audio/transcriptions";
@@ -129,6 +134,48 @@ export function createFishTalkOpenAi(
     return { ok: true, body: body as T };
   }
 
+  /**
+   * The audio model, streamed. Raw samples (16-bit, 24 kHz, mono) are the only
+   * audio OpenAI will stream. The body is its own event stream, returned
+   * untouched: the page reads it, so the Worker spends no time on the audio.
+   */
+  async function stream(
+    voice: string,
+    messages: { role: string; content: string }[],
+  ): Promise<{ ok: true; body: ReadableStream<Uint8Array> } | OpenAiFailure> {
+    let response: Response;
+    try {
+      response = await (options.fetch ?? fetch)(CHAT_URL, {
+        method: "POST",
+        headers: { ...authorization, "content-type": "application/json" },
+        body: JSON.stringify({
+          model: models.voice,
+          modalities: ["text", "audio"],
+          audio: { voice, format: "pcm16" },
+          stream: true,
+          stream_options: { include_usage: true },
+          // Room for two sentences said slowly, and a stop on a reply that rambles.
+          max_completion_tokens: SPOKEN_TOKEN_LIMIT,
+          messages,
+        }),
+        signal: AbortSignal.timeout(Math.max(timeoutMs, 40_000)),
+      });
+    } catch {
+      return { ok: false, status: 504, error: "Could not reach OpenAI in time." };
+    }
+    if (!response.ok) {
+      let body: unknown = null;
+      try {
+        body = await response.json();
+      } catch {
+        // Not JSON: fall through with nothing.
+      }
+      return failure(response.status, body as ErrorBody | null, "The voice");
+    }
+    if (!response.body) return { ok: false, status: 502, error: "The voice came back empty from OpenAI." };
+    return { ok: true, body: response.body };
+  }
+
   const chat = <T>(payload: Record<string, unknown>, what: string) =>
     ask<T>(
       CHAT_URL,
@@ -169,6 +216,17 @@ export function createFishTalkOpenAi(
         spoken: typeof audio.transcript === "string" ? audio.transcript.trim() : "",
         usage: readVoiceUsage(result.body.usage),
       };
+    },
+
+    speakStream({ text, voice, style }) {
+      return stream(voice, [
+        { role: "system", content: readAloudPrompt(style) },
+        { role: "user", content: text },
+      ]);
+    },
+
+    replyStream({ system, messages, voice }) {
+      return stream(voice, [{ role: "system", content: system }, ...messages]);
     },
 
     async transcribe(wav) {
