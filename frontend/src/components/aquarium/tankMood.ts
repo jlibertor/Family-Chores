@@ -102,3 +102,34 @@ export const tankMoodBehaviors: Readonly<Record<TankMood, TankMoodBehavior>> = {
 export function getTankMoodBehavior(mood: TankMood): TankMoodBehavior {
   return tankMoodBehaviors[mood]
 }
+
+/**
+ * Whether a hungry tank cries. Off since 2026-12-28: a hungry tank complained
+ * every two or three minutes, a very hungry one every minute or so and a
+ * starving one every twenty to forty-five seconds, which was too much
+ * (Jeremy). A hungry tank is quiet for now. The plan is for the tank's
+ * characters to say a line in their own voices at these moments instead, so
+ * the timing table above and the clips are kept: `moodVocalCue` is where that
+ * line will be chosen.
+ */
+export const hungryTankCries = false
+
+/** The recorded clips a mood can call for. */
+export type MoodVocalCue = 'fish-delight' | 'small-creature-happy' | 'tank-grumble' | 'hungry-complaint'
+
+/** True when a mood makes a sound of its own from time to time. */
+export function moodHasVocal(style: TankVocalStyle, cries: boolean = hungryTankCries): boolean {
+  return style === 'delight' || (cries && style !== 'quiet')
+}
+
+/**
+ * The clip for a mood vocal that has come due, or null when the tank stays
+ * quiet. `roll` is a random number from 0 up to 1. A happy tank cheers; a
+ * hungry one cries only when `cries` is on.
+ */
+export function moodVocalCue(style: TankVocalStyle, roll: number, cries: boolean = hungryTankCries): MoodVocalCue | null {
+  if (!moodHasVocal(style, cries)) return null
+  if (style === 'delight') return roll < 0.7 ? 'fish-delight' : 'small-creature-happy'
+  if (style === 'moan') return roll < 0.65 ? 'tank-grumble' : 'hungry-complaint'
+  return roll < 0.7 ? 'hungry-complaint' : 'tank-grumble'
+}

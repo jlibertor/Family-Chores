@@ -7,7 +7,8 @@ Definitive reference for the chore → fish mood math. The implementation lives 
 `triggerAquariumEverythingGood`, `moodFromDayProgress`, `hoursIntoHouseholdDay`). This doc is written to match that code exactly;
 if they ever disagree, the code wins and this doc has a bug.
 
-Last verified against the code: **2026-07-23**. The mood-math fixes shipped on
+Last verified against the code: **2026-07-23** (the sound of the hungry moods:
+**2026-12-28**, when the cries were switched off). The mood-math fixes shipped on
 2026-07-03 are recorded in [Behavior fixes](#behavior-fixes-2026-07-03).
 
 ---
@@ -39,9 +40,9 @@ The extremes should feel unmistakable even from across the room.
 | `happy` | The water literally sparkles; fish swim fast and joyfully, occasionally make delight sounds, and may discover a positive mystery event. | No hunger hook. |
 | `content` | Calm light, ordinary swimming, and quiet ambient tank behavior. | No hunger hook. |
 | `peckish` | Energy begins to soften, but the fish are still responsive. | Every 15 minutes, always unbaited. |
-| `hungry` | Fish are visibly sluggish and sometimes moan. | Every 10 minutes, with a worm 75% of the time; it cannot capture a fish. |
+| `hungry` | Fish are visibly sluggish. They no longer moan (see `TANK_SOUNDS.md`, "A hungry tank is quiet"). | Every 10 minutes, with a worm 75% of the time; it cannot capture a fish. |
 | `very_hungry` | Fish are more lethargic, the water looks worse, and distressed sounds become more noticeable. | Every 7 minutes, always with a worm and with a 10% chance to attempt a capture. |
-| `sad` | The panic/misery state: very dark, murky, extremely sluggish, and punctuated by unhappy moans. | Every 5 minutes, always baited, with a 25% chance to attempt a capture. |
+| `sad` | The panic/misery state: very dark, murky and extremely sluggish, with tears. The unhappy moans are switched off for now. | Every 5 minutes, always baited, with a 25% chance to attempt a capture. |
 
 Panic mode uses the full `sad` presentation and hook behavior.
 

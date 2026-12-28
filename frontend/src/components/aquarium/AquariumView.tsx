@@ -20,7 +20,7 @@ import {
   registerTankTap,
   type TankInteraction,
 } from './tankInteraction'
-import { getTankMoodBehavior } from './tankMood'
+import { getTankMoodBehavior, hungryTankCries, moodHasVocal, moodVocalCue } from './tankMood'
 import { alignDelayToTankSurpriseSlot, delayToNextTankSurpriseSlot, pickTankSurpriseDelay, pickTankSurpriseKind, tankSurpriseCopy, type TankSurpriseKind } from './tankSurprise'
 import {
   createMermaidVisit,
@@ -1670,12 +1670,13 @@ function AquariumScene({
     return () => window.clearTimeout(timeoutId)
   }, [mood])
 
-  // The full mood scale has a voice: happy hums at the top (with the odd little
-  // cheer), tired complaints in the middle, and sulky grumbles as the tank
-  // falls toward panic. The mood table sets how loud and how often.
+  // A happy tank has a voice: hums and the odd little cheer. The hungry end of
+  // the scale used to complain and grumble here too; that is switched off in
+  // tankMood.ts (hungryTankCries) until the characters can say a line instead.
+  // The mood table sets how loud and how often.
   useEffect(() => {
     const behavior = getTankMoodBehavior(mood)
-    if (behavior.vocalStyle === 'quiet') return undefined
+    if (!moodHasVocal(behavior.vocalStyle)) return undefined
 
     let timeoutId = 0
     let firstCall = true
@@ -1687,14 +1688,8 @@ function AquariumScene({
       firstCall = false
       timeoutId = window.setTimeout(() => {
         if (document.visibilityState === 'visible') {
-          const volume = behavior.vocalVolume
-          if (behavior.vocalStyle === 'delight') {
-            playTankCue(Math.random() < 0.7 ? 'fish-delight' : 'small-creature-happy', { volume })
-          } else if (behavior.vocalStyle === 'moan') {
-            playTankCue(Math.random() < 0.65 ? 'tank-grumble' : 'hungry-complaint', { volume })
-          } else {
-            playTankCue(Math.random() < 0.7 ? 'hungry-complaint' : 'tank-grumble', { volume })
-          }
+          const cue = moodVocalCue(behavior.vocalStyle, Math.random())
+          if (cue) playTankCue(cue, { volume: behavior.vocalVolume })
         }
         schedule()
       }, delay)
@@ -3474,9 +3469,10 @@ function AquariumScene({
       if (hookPosition.visible && hookPosition.hasWorm) {
         if (!hookSoundPlayedRef.current) {
           // A hook that can actually take a fish gets the cartoon-shark
-          // "dun-dunnn"; a harmless worm just gets the fish muttering at it.
+          // "dun-dunnn". A harmless worm used to get the fish muttering at it,
+          // with the same cry as a hungry tank; that is off with the cries.
           if (hookPosition.canTakeFish) playTankCue('hook-armed-dun')
-          else playTankCue('hungry-complaint', { volume: 0.2 })
+          else if (hungryTankCries) playTankCue('hungry-complaint', { volume: 0.2 })
           hookSoundPlayedRef.current = true
         }
       } else {

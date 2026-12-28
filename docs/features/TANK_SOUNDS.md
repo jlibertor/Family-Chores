@@ -33,8 +33,8 @@ Built 2026-09-07 from Jeremy's first ElevenLabs batch (64 takes, 18 cues).
 | `fish-content-sigh` | 5 | 30% | 9 s after a feed; 5.2 s after the last shaker tap |
 | `fish-delight` | 4 | mood table | Happy tank vocal (70%); `small-creature-happy` the other 30% |
 | `small-creature-happy` | 4 | 40% | Happy alternate; 0.9 s after the disco pearl |
-| `hungry-complaint` | 4 | mood table | Peckish/hungry vocal (70%); grumble the other 30%; harmless worm on the hook (20%) |
-| `tank-grumble` | 4 | mood table | Very hungry/starving vocal (65%); complaint the other 35% |
+| `hungry-complaint` | 4 | mood table | **Not played since 2026-12-28** (see "A hungry tank is quiet"). Was: hungry vocal (70%), grumble the other 30%; and the fish muttering at a harmless worm on the hook |
+| `tank-grumble` | 4 | mood table | **Not played since 2026-12-28.** Was: very hungry/starving vocal (65%), complaint the other 35% |
 | `hook-armed-dun` | 4 | 38% | A baited hook that can take a fish |
 | `fish-caught-oops` | 4 | 45% | The hook lifts a fish out |
 | `pearl-shimmer` | 4 | 42% | Tank surprise: disco pearl |
@@ -52,6 +52,22 @@ Built 2026-09-07 from Jeremy's first ElevenLabs batch (64 takes, 18 cues).
 
 "Mood table" volumes come from `tankMood.ts` (`vocalVolume`: delight 0.34, complaint 0.23,
 moan 0.31, starving 0.42) — meaningful now that the clips are level-matched.
+
+### A hungry tank is quiet (2026-12-28)
+
+A hungry tank used to complain every two to three minutes, a very hungry one every 45 to
+90 seconds and a starving one every 20 to 45 seconds. On a screen that stays open all day
+that was a lot of crying, and Jeremy asked for it to stop. `hungryTankCries` in
+`tankMood.ts` is now `false`, which silences both hungry cues in the mood loop and the
+mutter at a harmless worm. A happy tank still cheers, and nothing visual changed: hungry
+fish are still sluggish, the water still darkens, and very hungry and starving fish still
+show tears.
+
+The clips, the cue entries and the per-mood timing in the mood table are all kept. The
+plan is for the tank's characters to say a line in their own voices at these moments
+(the talking fish lab's voices), and `moodVocalCue` in `tankMood.ts` is where that line
+will be chosen. Both cues still play from the sound board. To hear the old behaviour, set
+`hungryTankCries` to `true`.
 
 Synthesized cues (Web Audio, no files) are unchanged: feed chime (mood reset, coin),
 mermaid shimmer, the submarine's hatch clank (`playHatchClank()`, added 2026-09-08, fore
