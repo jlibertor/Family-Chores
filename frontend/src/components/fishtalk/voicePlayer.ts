@@ -1,11 +1,13 @@
 // Talking fish lab: making sound. The tablet's own speech (the browser's
 // speech synthesis, or Fully Kiosk's when the page runs inside Fully) and the
 // cloud voices (MP3 from the Worker, played through Web Audio so two voices
-// can be matched for loudness and given a speed). The Cloudflare voice can be
-// played while it arrives; an OpenAI voice comes back whole.
+// can be matched for loudness and given a speed). Both cloud voices can be
+// played while they arrive: Cloudflare's as MP3, OpenAI's as raw samples
+// queued back to back, which is also how an OpenAI voice answers for itself.
 
 import { cloudVoiceRequest, openAiVoicePrefix, type FishVoiceSettings, type VoiceEngine } from './fishVoices.ts'
 import type { LabApi, OpenAiVoiceUsage } from './labApi'
+import { SpokenStreamReader, StreamResampler, joinSamples, spokenSampleRate, type SpokenEvent } from './openAiStream.ts'
 import { downmixToMono, matchingGain, peakLevel, resample, rmsLevel, speechSampleRate } from './wav.ts'
 
 /** The parts of Fully Kiosk's JavaScript interface the lab uses. */
@@ -51,6 +53,16 @@ type ClipCost = { billedChars: number; openAi: OpenAiVoiceUsage | null; spoken: 
 
 const noCost: ClipCost = { billedChars: 0, openAi: null, spoken: null }
 
+/**
+ * Loudness for an OpenAI voice not heard yet this session. Its clips came back
+ * at about -27 dBFS (measured 2026-12-28), well under the lab's -20 target.
+ * After the first line the voice's own measured gain is used.
+ */
+const firstStreamGain = 2
+
+/** How far ahead of now the first piece of a streamed line is scheduled. */
+const streamLeadSeconds = 0.06
+
 /** A fraction of a second of silence, played from a tap so later replies are allowed to start on their own. */
 const silentWav =
   'data:audio/wav;base64,UklGRkQDAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YSADAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=='
@@ -91,6 +103,8 @@ export class VoicePlayer {
   private elementBusy = false
   private stopCurrent: (() => void) | null = null
   private generation = 0
+  /** The loudness-matching gain of each OpenAI voice's last finished line. */
+  private streamGains = new Map<string, number>()
   private readonly api: LabApi
   private readonly onSpeaking: (speaking: boolean) => void
   private readonly onSent: (what: string | null) => void
@@ -123,13 +137,160 @@ export class VoicePlayer {
 
   private async keepClip(key: string, bytes: ArrayBuffer): Promise<Clip> {
     const context = await this.audio()
-    const buffer = await context.decodeAudioData(bytes)
+    return this.keepBuffer(key, await context.decodeAudioData(bytes))
+  }
+
+  private keepBuffer(key: string, buffer: AudioBuffer): Clip {
     const mono = downmixToMono(Array.from({ length: buffer.numberOfChannels }, (_, index) => buffer.getChannelData(index)))
     const clip = { buffer, gain: matchingGain(rmsLevel(mono), peakLevel(mono)) }
     this.clips.set(key, clip)
     // A long session should not hold every line ever spoken.
     if (this.clips.size > 80) this.clips.delete(this.clips.keys().next().value as string)
     return clip
+  }
+
+  /**
+   * Plays an OpenAI event stream while it arrives. The samples are brought to
+   * the speaker's rate (and the voice's speed) piece by piece and queued back
+   * to back, so the first word is heard as soon as it exists. `keepAs` keeps
+   * the finished line for replays.
+   */
+  private async playSpoken(
+    open: (signal: AbortSignal) => Promise<Response>,
+    ask: { voice: string; rate: number; volume: number },
+    started: () => void,
+    options: { what: string; signal?: AbortSignal; onText?: (soFar: string) => void; keepAs?: string },
+  ): Promise<{ finished: boolean; spoken: string; usage: OpenAiVoiceUsage | null }> {
+    const abort = new AbortController()
+    const sources = new Set<AudioBufferSourceNode>()
+    const heard: Float32Array[] = []
+    let spoken = ''
+    let usage: OpenAiVoiceUsage | null = null
+    let cut = false
+    let begun = false
+    let allQueued = false
+    let startTimer: number | null = null
+    let settle: (finished: boolean) => void = () => {}
+    const ended = new Promise<boolean>((resolve) => {
+      settle = resolve
+    })
+    const silence = () => {
+      if (startTimer !== null) window.clearTimeout(startTimer)
+      startTimer = null
+      for (const source of sources) {
+        source.onended = null
+        try {
+          source.stop()
+        } catch {
+          // Not started yet, or already over.
+        }
+      }
+      sources.clear()
+    }
+    const stopNow = () => {
+      cut = true
+      abort.abort()
+      silence()
+      settle(false)
+    }
+    this.stopCurrent = stopNow
+    options.signal?.addEventListener('abort', stopNow, { once: true })
+    const result = () => ({ finished: false, spoken: spoken.trim(), usage })
+
+    this.onSent(options.what)
+    try {
+      const context = await this.audio()
+      if (cut) return result()
+      const gain = context.createGain()
+      gain.gain.value = (this.streamGains.get(ask.voice) ?? firstStreamGain) * ask.volume
+      gain.connect(context.destination)
+      const resampler = new StreamResampler(spokenSampleRate, context.sampleRate, ask.rate)
+      // Counted in whole frames from `base`, so each piece starts exactly where the last one stopped.
+      let base = 0
+      let queuedFrames = 0
+
+      const queue = (samples: Float32Array) => {
+        heard.push(samples)
+        const shaped = resampler.push(samples)
+        if (shaped.length === 0 || cut) return
+        const buffer = context.createBuffer(1, shaped.length, context.sampleRate)
+        buffer.getChannelData(0).set(shaped)
+        const source = context.createBufferSource()
+        source.buffer = buffer
+        source.connect(gain)
+        let at = base + queuedFrames / context.sampleRate
+        if (at < context.currentTime + 0.005) {
+          // The first piece, or the sound ran dry while more was on its way: start a moment from now.
+          base = Math.ceil((context.currentTime + streamLeadSeconds) * context.sampleRate) / context.sampleRate
+          queuedFrames = 0
+          at = base
+        }
+        source.start(at)
+        queuedFrames += shaped.length
+        sources.add(source)
+        source.onended = () => {
+          sources.delete(source)
+          if (allQueued && sources.size === 0) settle(true)
+        }
+        if (!begun) {
+          begun = true
+          startTimer = window.setTimeout(() => {
+            startTimer = null
+            if (!cut) started()
+          }, Math.max(0, (at - context.currentTime) * 1000))
+        }
+      }
+      const take = (events: SpokenEvent[]) => {
+        for (const event of events) {
+          if (event.kind === 'audio') queue(event.samples)
+          else if (event.kind === 'usage') usage = event.usage
+          else if (event.kind === 'error') throw new Error(event.message)
+          else {
+            spoken += event.text
+            options.onText?.(spoken)
+          }
+        }
+      }
+
+      const response = await open(abort.signal)
+      const body = response.body?.getReader()
+      if (!body) throw new Error('The voice came back empty.')
+      const reader = new SpokenStreamReader()
+      const decoder = new TextDecoder()
+      for (;;) {
+        const { value, done } = await body.read()
+        if (done) break
+        take(reader.push(decoder.decode(value, { stream: true })))
+      }
+      take(reader.finish())
+      this.onSent(null)
+      if (cut) return result()
+      if (!begun) throw new Error('The voice came back empty.')
+
+      allQueued = true
+      if (sources.size === 0) settle(true)
+      const finished = await ended
+      gain.disconnect()
+      if (!finished) return result()
+
+      // The whole line is here now: learn how loud this voice is, and keep the line if it may be said again.
+      const all = joinSamples(heard)
+      this.streamGains.set(ask.voice, matchingGain(rmsLevel(all), peakLevel(all)))
+      if (options.keepAs && all.length > 0) {
+        const buffer = context.createBuffer(1, all.length, spokenSampleRate)
+        buffer.getChannelData(0).set(all)
+        this.keepBuffer(options.keepAs, buffer)
+      }
+      return { finished: true, spoken: spoken.trim(), usage }
+    } catch (error) {
+      if (cut) return result()
+      silence()
+      throw error
+    } finally {
+      this.onSent(null)
+      options.signal?.removeEventListener('abort', stopNow)
+      if (startTimer !== null) window.clearTimeout(startTimer)
+    }
   }
 
   /** The cloud clip for a line, fetched once and loudness-matched. */
@@ -320,6 +481,16 @@ export class VoicePlayer {
             return { engine, ...streamedCost, startMs, finished }
           }
         }
+        // The same for an OpenAI line: it is made faster than it is spoken, so it can start almost at once.
+        if (engine === 'openai' && options.stream && !this.clips.has(key)) {
+          const streamed = await this.playSpoken(
+            (signal) => this.api.speakOpenAiStream(text, ask.voice, ask.style, signal),
+            ask,
+            started,
+            { what: `${quoted(text)} to the OpenAI voice`, signal: options.signal, keepAs: key },
+          )
+          return { engine, billedChars: 0, openAi: streamed.usage, spoken: streamed.spoken || null, startMs, finished: streamed.finished }
+        }
         const { clip, ...cost } = await this.clip(text, ask, options.signal)
         if (turn !== this.generation) return { engine, ...cost, startMs: 0, finished: false }
         const finished = await this.playClip(clip, ask.rate, ask.volume, started)
@@ -327,6 +498,37 @@ export class VoicePlayer {
       }
       const finished = await this.speakOnTablet(text, settings, started)
       return { engine, ...noCost, startMs, finished }
+    } finally {
+      if (turn === this.generation) this.onSpeaking(false)
+    }
+  }
+
+  /**
+   * An OpenAI voice answering for itself. `open` starts the streamed reply;
+   * `onText` gets the words said so far, and the outcome's `spoken` is the
+   * whole reply. Resolves when the fish stops talking (or is cut off).
+   */
+  async answer(
+    open: (signal: AbortSignal) => Promise<Response>,
+    settings: FishVoiceSettings,
+    options: { onStart?: () => void; onText?: (soFar: string) => void; signal?: AbortSignal } = {},
+  ): Promise<SpeakOutcome> {
+    this.stop()
+    const turn = (this.generation += 1)
+    const asked = performance.now()
+    let startMs = 0
+    const started = () => {
+      startMs = performance.now() - asked
+      this.onSpeaking(true)
+      options.onStart?.()
+    }
+    try {
+      const streamed = await this.playSpoken(open, cloudVoiceRequest(settings, 'openai'), started, {
+        what: 'what was said to the OpenAI voice',
+        signal: options.signal,
+        onText: options.onText,
+      })
+      return { engine: 'openai', billedChars: 0, openAi: streamed.usage, spoken: streamed.spoken || null, startMs, finished: streamed.finished }
     } finally {
       if (turn === this.generation) this.onSpeaking(false)
     }

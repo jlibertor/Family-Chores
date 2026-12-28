@@ -45,6 +45,12 @@ export type TurnRecord = {
   openAiDollars?: number
   /** True when OpenAI did the hearing, so `audioSeconds` is not priced as Cloudflare's. */
   heardByOpenAi?: boolean
+  /**
+   * True when an OpenAI voice answered for itself in one call. There was no
+   * reply model, so `replyMs` and the token counts are 0 and `voiceMs` is the
+   * whole wait from asking to the first word.
+   */
+  direct?: boolean
 }
 
 export type DayUsage = {
@@ -531,6 +537,10 @@ export function buildSummary(
   if (log.notes.recognition.trim()) lines.push(`- Notes: ${log.notes.recognition.trim()}`)
 
   lines.push('', `## Conversation: ${verdictWord(log.verdicts.conversation)}`, ...checkLines(conversationChecks(log, reply)))
+  const direct = log.turns.filter((turn) => turn.direct).length
+  if (direct > 0) {
+    lines.push(`- Answered by the OpenAI voice itself, in one call: ${direct} of ${log.turns.length} turns`)
+  }
   for (const listener of context.listeners) {
     const rating = log.chat[listener]
     if (!rating || (rating.distinct === null && rating.again === null)) continue

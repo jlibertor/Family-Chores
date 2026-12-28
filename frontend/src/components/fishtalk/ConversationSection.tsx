@@ -35,7 +35,8 @@ type Line = {
   reply: string
   voice: string
   transcribeMs: number | null
-  replyMs: number
+  /** Null when the voice answered for itself, so no reply model was asked. */
+  replyMs: number | null
   voiceMs: number | null
   totalMs: number | null
   /** Index of this turn in the scorecard, once it has been timed. */
@@ -52,6 +53,8 @@ export function ConversationSection({ lab }: { lab: LabShared }) {
   const [useRecognized, setUseRecognized] = useState(false)
   const [provider, setProvider] = useState<ReplyProviderId | null>(null)
   const [hearing, setHearing] = useState<TranscriptionProviderId | null>(null)
+  // An OpenAI voice can write and say its own reply in one streamed call.
+  const [direct, setDirect] = useState(true)
   const [phase, setPhase] = useState<ConversationPhase>('idle')
   const [memory, setMemory] = useState<Memory>({})
   const [lines, setLines] = useState<Line[]>([])
@@ -113,6 +116,10 @@ export function ConversationSection({ lab }: { lab: LabShared }) {
     hearingProviders.find((entry) => entry.id === (activeHearing ?? status?.transcription.provider))?.model ??
     status?.transcription.model ??
     ''
+
+  const openAiVoiceReady = Boolean(status?.voice.openai?.available)
+  /** True when this fish's OpenAI voice will answer for itself, with no separate reply model. */
+  const answersDirectly = (id: FishId) => direct && openAiVoiceReady && lab.voices[id].engine === 'openai'
 
   /**
    * One exchange. `auto` is set when hands-free mode heard it: then the
@@ -178,11 +185,104 @@ export function ConversationSection({ lab }: { lab: LabShared }) {
       if (turnFish !== fish) setFish(turnFish)
 
       setPhase('thinking')
-      noteSent('what was said to the reply model')
       // In company nothing personal is used or kept. Hands-free still keeps a short
       // thread of the group's own talk, apart from anyone's memory, so follow-ups make sense.
       const memoryKey = choice.memoryPaused ? (auto ? everyone : null) : choice.speaker
       const history = memoryKey ? remembered(memory, memoryKey, turnFish) : []
+
+      if (answersDirectly(turnFish)) {
+        // One streamed call: the OpenAI voice writes the reply and says it, and is heard while it does.
+        const settings = lab.voices[turnFish]
+        const lineId = (lineIdRef.current += 1)
+        const line: Line = {
+          id: lineId,
+          fish: turnFish,
+          speaker: choice.speaker,
+          input: input.kind,
+          handsFree: Boolean(auto),
+          heard,
+          reply: '',
+          voice: describeVoice(settings),
+          transcribeMs,
+          replyMs: null,
+          voiceMs: null,
+          totalMs: null,
+          recordIndex: null,
+          misheard: false,
+        }
+        setLines((current) => [...current, line].slice(-40))
+        const asked = performance.now()
+        let firstWordAt: number | null = null
+        const outcome = await player.answer(
+          (signal) =>
+            api.replySpoken(
+              {
+                fish: turnFish,
+                speaker: choice.speaker,
+                text: heard,
+                history,
+                bystanders: choice.memoryPaused,
+                spoken: { voice: settings.openai.voice, style: settings.openai.style },
+              },
+              signal,
+            ),
+          settings,
+          {
+            signal: abort.signal,
+            onText: (soFar) => setLines((current) => current.map((entry) => (entry.id === lineId ? { ...entry, reply: soFar } : entry))),
+            onStart: () => {
+              firstWordAt = performance.now()
+              if (turn === turnRef.current) setPhase('speaking')
+              const totalMs = firstWordAt - releasedAt
+              const voiceMs = firstWordAt - asked
+              const recordIndex = turnCountRef.current
+              turnCountRef.current += 1
+              setLines((current) => current.map((entry) => (entry.id === lineId ? { ...entry, totalMs, voiceMs, recordIndex } : entry)))
+              const record: TurnRecord = {
+                fish: turnFish,
+                input: input.kind,
+                engine: 'openai',
+                totalMs,
+                transcribeMs,
+                replyMs: 0,
+                voiceMs,
+                spokenChars: 0,
+                audioSeconds: input.kind === 'voice' ? input.seconds : 0,
+                inputTokens: 0,
+                outputTokens: 0,
+                misheard: false,
+                openAiDollars: hearingDollars,
+                heardByOpenAi,
+                direct: true,
+              }
+              updateLog((log) => ({ ...log, turns: [...log.turns, record].slice(-recordLimit) }))
+            },
+          },
+        )
+        const said = outcome.spoken ?? ''
+        if (said) setLines((current) => current.map((entry) => (entry.id === lineId ? { ...entry, reply: said } : entry)))
+        if (memoryKey && said) {
+          setMemory((current) => remember(current, memoryKey, turnFish, { heard, reply: said }, memoryKey === everyone ? 6 : undefined))
+        }
+        const used = spokenUsage(outcome)
+        if (used) {
+          updateLog((log) => {
+            const withUsage = addUsage(log, day, used)
+            const last = withUsage.turns.length - 1
+            return firstWordAt === null || last < 0
+              ? withUsage
+              : {
+                  ...withUsage,
+                  turns: withUsage.turns.map((entry, index) =>
+                    index === last ? { ...entry, openAiDollars: (entry.openAiDollars ?? 0) + (used.openAiDollars ?? 0) } : entry,
+                  ),
+                }
+          })
+        }
+        return firstWordAt === null ? 'failed' : 'answered'
+      }
+
+      noteSent('what was said to the reply model')
       const beganReply = performance.now()
       const answer = await api.reply(
         { fish: turnFish, speaker: choice.speaker, text: heard, history, bystanders: choice.memoryPaused, provider: activeProvider },
@@ -495,9 +595,24 @@ export function ConversationSection({ lab }: { lab: LabShared }) {
             </select>
           </label>
         )}
+        {openAiVoiceReady && fishIds.some((id) => lab.voices[id].engine === 'openai') && (
+          <label className="check-row">
+            <input type="checkbox" checked={direct} onChange={(event) => setDirect(event.target.checked)} />
+            <span>
+              Let an OpenAI voice answer for itself
+              <small>
+                One call writes the reply and says it, and the fish is heard while the rest is still being made. Untick to
+                have the reply model above write the words and the voice read them, which is slower.
+              </small>
+            </span>
+          </label>
+        )}
         <p className="ft-muted">
           Voice: {describeVoice(lab.voices[fish])} (change it in Voices). Hearing: {hearingModel || 'not set up'}. Replies:{' '}
-          {replyModel || 'not set up'}.
+          {answersDirectly(fish)
+            ? `said directly by the voice (${status?.voice.openai?.model ?? 'OpenAI'})`
+            : replyModel || 'not set up'}
+          .
         </p>
       </section>
 
@@ -583,12 +698,23 @@ export function ConversationSection({ lab }: { lab: LabShared }) {
             <dd className="ft-strong">{seconds(last.totalMs)}</dd>
             <dt>Transcription</dt>
             <dd>{last.input === 'typed' ? 'typed, none needed' : seconds(last.transcribeMs)}</dd>
-            <dt>Reply</dt>
-            <dd>{seconds(last.replyMs)}</dd>
-            <dt>Voice</dt>
-            <dd>
-              {seconds(last.voiceMs)} ({last.voice})
-            </dd>
+            {last.replyMs === null ? (
+              <>
+                <dt>Reply and voice together</dt>
+                <dd>
+                  {seconds(last.voiceMs)} ({last.voice})
+                </dd>
+              </>
+            ) : (
+              <>
+                <dt>Reply</dt>
+                <dd>{seconds(last.replyMs)}</dd>
+                <dt>Voice</dt>
+                <dd>
+                  {seconds(last.voiceMs)} ({last.voice})
+                </dd>
+              </>
+            )}
           </dl>
         )}
       </section>

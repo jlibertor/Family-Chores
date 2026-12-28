@@ -195,3 +195,36 @@ test('the write-up says what went to OpenAI, and only when something did', () =>
   assert.match(summary, /OpenAI hearing and voice: about \$0\.03 \(12 s transcribed; \$0\.03 today\)/)
   assert.match(summary, /About 0 of 10000 free Workers AI neurons/)
 })
+
+test('a turn the OpenAI voice answered by itself costs only what that one call reported', () => {
+  // The figures from the first real one-call reply (2026-12-28): 435 text in, 42 text out, 133 audio out.
+  const answered = { textInTokens: 435, textOutTokens: 42, audioInTokens: 0, audioOutTokens: 133 }
+  const turn = {
+    fish: 'benny',
+    input: 'voice',
+    engine: 'openai',
+    totalMs: 1900,
+    transcribeMs: 1000,
+    replyMs: 0,
+    voiceMs: 900,
+    spokenChars: 0,
+    audioSeconds: 4,
+    inputTokens: 0,
+    outputTokens: 0,
+    misheard: false,
+    openAiDollars: openAiTranscriptionDollars(4) + openAiVoiceDollars(answered),
+    heardByOpenAi: true,
+    direct: true,
+  }
+  // No reply model was asked, so whichever one is selected adds nothing.
+  const tenTurns = costPerTenTurns([turn], replyPrice(luna))
+  assert.ok(Math.abs(tenTurns - turn.openAiDollars * 10) < 1e-12)
+  assert.ok(Math.abs(tenTurns - costPerTenTurns([turn], replyPrice('@cf/meta/llama-3.3-70b-instruct-fp8-fast'))) < 1e-12)
+  // About a cent a reply: ten turns land near ten cents.
+  assert.ok(tenTurns > 0.09 && tenTurns < 0.12, `ten turns cost ${tenTurns}`)
+
+  const context = { listeners: [], host: 'Chrome', model: luna, today: '2026-12-28' }
+  const log = { ...emptyTrialLog(started), turns: [turn, { ...turn, direct: undefined }] }
+  assert.match(buildSummary(log, context), /Answered by the OpenAI voice itself, in one call: 1 of 2 turns/)
+  assert.ok(!buildSummary({ ...log, turns: [{ ...turn, direct: undefined }] }, context).includes('in one call'))
+})

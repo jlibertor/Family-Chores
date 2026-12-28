@@ -121,6 +121,13 @@ export function createLabApi(apiBaseUrl: string, pin: string) {
       json<OpenAiSpeech>('speak', post({ text, voice, style }, signal)),
 
     /**
+     * The same line as OpenAI's own event stream, so it can be heard while it
+     * is still being said. Read it with ./openAiStream.ts.
+     */
+    speakOpenAiStream: (text: string, voice: string, style: string, signal?: AbortSignal) =>
+      call('speak', post({ text, voice, style, stream: true }, signal)),
+
+    /**
      * A recording as WAV bytes. They are sent as they are, so the Worker does
      * no work on them. With no `provider` the Worker picks.
      */
@@ -143,6 +150,23 @@ export function createLabApi(apiBaseUrl: string, pin: string) {
       },
       signal?: AbortSignal,
     ) => json<ReplyResult>('reply', post(input, signal)),
+
+    /**
+     * The OpenAI voice answering out loud itself: one streamed call where a
+     * reply model and a voice were two. Answers with the same kind of event
+     * stream as `speakOpenAiStream`.
+     */
+    replySpoken: (
+      input: {
+        fish: FishId
+        speaker: string | null
+        text: string
+        history: readonly Turn[]
+        bystanders: boolean
+        spoken: { voice: string; style: string }
+      },
+      signal?: AbortSignal,
+    ) => call('reply', post(input, signal)),
 
     loadResults: async () => (await json<{ results: SavedResults | null }>('results')).results,
 
