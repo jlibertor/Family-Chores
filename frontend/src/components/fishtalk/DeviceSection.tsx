@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react'
 
 import { androidLightSensorType, describeLux } from './deviceInfo.ts'
-import { fishNames } from './fishVoices.ts'
+import { cloudVoiceRequest, describeVoice, fishNames } from './fishVoices.ts'
 import { errorText, isAbort, type LabShared } from './labShared'
 import { describeMediaError, microphoneSupported } from './micRecorder'
 import {
@@ -16,7 +16,7 @@ import {
   updateStep,
   type SelfTestStep,
 } from './selfTest.ts'
-import { addUsage, utcDay } from './trialLog.ts'
+import { addUsage, openAiTranscriptionDollars, spokenUsage, utcDay } from './trialLog.ts'
 import { fullyBridge, tabletSpeech } from './voicePlayer'
 import { encodeWav, speechSampleRate } from './wav.ts'
 
@@ -163,19 +163,23 @@ export function DeviceSection({ lab }: { lab: LabShared }) {
       setSteps(current)
     }
     const day = utcDay(Date.now())
-    const voice = lab.voices.benny.cloud.voice
+    // Benny's own cloud voice, so the check exercises what a conversation would use.
+    const engine = lab.voices.benny.engine === 'openai' ? 'openai' : 'cloud'
+    const ask = cloudVoiceRequest(lab.voices.benny, engine)
+    const voice = describeVoice({ ...lab.voices.benny, engine })
 
     let began = performance.now()
     set('voice', { state: 'running' })
     let samples: Float32Array
     try {
-      const spoken = await player.cloudSamples(selfTestLine, voice, abort.signal)
+      const spoken = await player.cloudSamples(selfTestLine, ask, abort.signal)
       samples = spoken.samples
-      if (spoken.billedChars > 0) updateLog((log) => addUsage(log, day, { speakChars: spoken.billedChars, speakCalls: 1 }))
+      const used = spokenUsage(spoken)
+      if (used) updateLog((log) => addUsage(log, day, used))
       set('voice', {
         state: 'passed',
         ms: performance.now() - began,
-        detail: `${(samples.length / speechSampleRate).toFixed(1)} s of audio from the "${voice}" voice.`,
+        detail: `${(samples.length / speechSampleRate).toFixed(1)} s of audio from the ${voice}.`,
       })
     } catch (error) {
       return fail('voice', error, began)
@@ -186,12 +190,21 @@ export function DeviceSection({ lab }: { lab: LabShared }) {
     try {
       noteSent('the cloud voice clip to transcription')
       const heard = await api.transcribe(encodeWav(samples, speechSampleRate), abort.signal)
-      updateLog((log) => addUsage(log, day, { transcribeSeconds: samples.length / speechSampleRate, transcribeCalls: 1 }))
+      const clipSeconds = samples.length / speechSampleRate
+      updateLog((log) =>
+        addUsage(
+          log,
+          day,
+          heard.provider === 'openai'
+            ? { openAiTranscribeSeconds: clipSeconds, openAiDollars: openAiTranscriptionDollars(clipSeconds), transcribeCalls: 1 }
+            : { transcribeSeconds: clipSeconds, transcribeCalls: 1 },
+        ),
+      )
       const score = heardScore(selfTestLine, heard.text)
       set('transcription', {
         state: score >= heardPassScore ? 'passed' : 'failed',
         ms: performance.now() - began,
-        detail: `Heard "${heard.text || 'nothing'}" (${Math.round(score * 100)}% of the words, in order).`,
+        detail: `Heard "${heard.text || 'nothing'}" (${Math.round(score * 100)}% of the words, in order; ${heard.model}).`,
       })
       if (score < heardPassScore) {
         current = skipWaiting(current)
@@ -231,7 +244,8 @@ export function DeviceSection({ lab }: { lab: LabShared }) {
   const verdict = selfTestVerdict(steps)
   const cloud = status
     ? [
-        ['Cloud voice', status.voice.available, status.voice.model],
+        ['Cloudflare voice', status.voice.available, status.voice.model],
+        ['OpenAI voice', Boolean(status.voice.openai?.available), status.voice.openai?.model || 'needs an OPENAI_API_KEY secret'],
         ['Transcription', status.transcription.available, status.transcription.model],
         ['Fish replies', status.conversation.available, status.conversation.model],
       ]

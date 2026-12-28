@@ -48,11 +48,15 @@ export const sampleLines: Record<FishId, readonly string[]> = {
   ],
 }
 
-export type VoiceEngine = 'tablet' | 'cloud'
+/** `cloud` is the Cloudflare voice; `openai` needs an OpenAI key on the Worker. */
+export type VoiceEngine = 'tablet' | 'cloud' | 'openai'
+
+export const voiceEngines: readonly VoiceEngine[] = ['tablet', 'cloud', 'openai']
 
 export const engineNames: Record<VoiceEngine, string> = {
   tablet: 'Tablet voice',
-  cloud: 'Cloud voice',
+  cloud: 'Cloudflare voice',
+  openai: 'OpenAI voice',
 }
 
 /** Settings for the tablet's own speech synthesis. */
@@ -71,11 +75,25 @@ export type CloudVoiceSettings = {
   volume: number
 }
 
+/**
+ * Settings for an OpenAI voice. Unlike the others it takes a written
+ * direction ("high and squeaky, like a cartoon sidekick"), which is most of
+ * what makes it a character. Speed and pitch still move together afterwards.
+ */
+export type OpenAiVoiceSettings = {
+  /** As the Worker lists it: "openai:" then the voice's name. */
+  voice: string
+  style: string
+  rate: number
+  volume: number
+}
+
 export type FishVoiceSettings = {
   /** The engine kept for this fish, used by the conversation test. */
   engine: VoiceEngine
   tablet: TabletVoiceSettings
   cloud: CloudVoiceSettings
+  openai: OpenAiVoiceSettings
 }
 
 export type VoiceSettings = Record<FishId, FishVoiceSettings>
@@ -93,17 +111,67 @@ export type VoiceSettings = Record<FishId, FishVoiceSettings>
  *
  * The cloud voice names must match defaultFishVoices in the Worker.
  */
+/** The Worker's limit on a voice direction. */
+export const styleLimit = 400
+
+export const openAiVoicePrefix = 'openai:'
+
+/**
+ * Starting directions for the OpenAI voices, written from what the first
+ * trial asked for ("must be more cartoonish") and from Jeremy's own Benny
+ * recording: most of an octave above a speaking voice, with wide swings.
+ */
+export const defaultVoiceStyles: Record<FishId, string> = {
+  benny:
+    'A tiny, excitable cartoon fish. High, bright and squeaky, quick and bouncy, bursting with delight. ' +
+    "Big swings in pitch, like a kids' cartoon sidekick who has just seen food.",
+  pufferfish:
+    'A small, grumpy cartoon pufferfish. High but nasal and flat, slow and deadpan, dry and unimpressed, ' +
+    'like a very small butler who has seen everything. Never excited.',
+}
+
 export const defaultVoiceSettings: VoiceSettings = {
   benny: {
     engine: 'cloud',
     tablet: { voiceURI: null, rate: 1.15, pitch: 1.6, volume: 1 },
     cloud: { voice: 'helena', rate: 1.32, volume: 1 },
+    // The direction does the acting, so only a small lift is added afterwards.
+    openai: { voice: 'openai:coral', style: defaultVoiceStyles.benny, rate: 1.1, volume: 1 },
   },
   pufferfish: {
     engine: 'cloud',
     tablet: { voiceURI: null, rate: 0.88, pitch: 1.3, volume: 1 },
     cloud: { voice: 'draco', rate: 1.32, volume: 1 },
+    openai: { voice: 'openai:ash', style: defaultVoiceStyles.pufferfish, rate: 1.06, volume: 1 },
   },
+}
+
+/**
+ * The first time a device sees that OpenAI is set up, the fish that were on
+ * the Cloudflare voice move to their OpenAI voice: adding the key is how the
+ * household asks for it, and the Cloudflare voice is what uses up the free
+ * daily allowance. A fish someone put on the tablet's own voice is left alone.
+ */
+export function adoptOpenAiVoices(settings: VoiceSettings): VoiceSettings {
+  const result = { ...settings }
+  for (const fish of fishIds) {
+    if (settings[fish].engine === 'cloud') result[fish] = { ...settings[fish], engine: 'openai' }
+  }
+  return result
+}
+
+/** The voice a cloud engine should be asked for, and how it should sound. */
+export function cloudVoiceRequest(settings: FishVoiceSettings, engine: VoiceEngine): { voice: string; style: string; rate: number; volume: number } {
+  return engine === 'openai'
+    ? settings.openai
+    : { voice: settings.cloud.voice, style: '', rate: settings.cloud.rate, volume: settings.cloud.volume }
+}
+
+/** "OpenAI voice (coral)", for the notes beside a reply. */
+export function describeVoice(settings: FishVoiceSettings): string {
+  if (settings.engine === 'tablet') return engineNames.tablet
+  const voice = settings.engine === 'openai' ? settings.openai.voice.slice(openAiVoicePrefix.length) : settings.cloud.voice
+  return `${engineNames[settings.engine]} (${voice})`
 }
 
 export const rateRange = { min: 0.7, max: 1.4, step: 0.02 } as const
@@ -122,8 +190,9 @@ export function sanitizeVoiceSettings(saved: unknown): VoiceSettings {
     const entry = (source[fish] && typeof source[fish] === 'object' ? source[fish] : {}) as Record<string, unknown>
     const tablet = (entry.tablet && typeof entry.tablet === 'object' ? entry.tablet : {}) as Record<string, unknown>
     const cloud = (entry.cloud && typeof entry.cloud === 'object' ? entry.cloud : {}) as Record<string, unknown>
+    const openai = (entry.openai && typeof entry.openai === 'object' ? entry.openai : {}) as Record<string, unknown>
     result[fish] = {
-      engine: entry.engine === 'tablet' || entry.engine === 'cloud' ? entry.engine : fallback.engine,
+      engine: voiceEngines.includes(entry.engine as VoiceEngine) ? (entry.engine as VoiceEngine) : fallback.engine,
       tablet: {
         voiceURI: typeof tablet.voiceURI === 'string' ? tablet.voiceURI : null,
         rate: clamp(finiteOr(tablet.rate, fallback.tablet.rate), rateRange.min, rateRange.max),
@@ -134,6 +203,16 @@ export function sanitizeVoiceSettings(saved: unknown): VoiceSettings {
         voice: typeof cloud.voice === 'string' && cloud.voice ? cloud.voice : fallback.cloud.voice,
         rate: clamp(finiteOr(cloud.rate, fallback.cloud.rate), rateRange.min, rateRange.max),
         volume: clamp(finiteOr(cloud.volume, 1), 0, 1),
+      },
+      openai: {
+        voice:
+          typeof openai.voice === 'string' && openai.voice.startsWith(openAiVoicePrefix) && openai.voice.length > openAiVoicePrefix.length
+            ? openai.voice
+            : fallback.openai.voice,
+        // An emptied box is kept empty: the Worker then uses a plain cartoon direction.
+        style: typeof openai.style === 'string' ? openai.style.slice(0, styleLimit) : fallback.openai.style,
+        rate: clamp(finiteOr(openai.rate, fallback.openai.rate), rateRange.min, rateRange.max),
+        volume: clamp(finiteOr(openai.volume, 1), 0, 1),
       },
     }
   }

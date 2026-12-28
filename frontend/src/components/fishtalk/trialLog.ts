@@ -41,6 +41,10 @@ export type TurnRecord = {
   outputTokens: number
   /** Marked by the tester when the tablet heard the wrong thing. */
   misheard: boolean
+  /** Dollars of OpenAI hearing and voice in this turn. Absent on turns saved before OpenAI was an option. */
+  openAiDollars?: number
+  /** True when OpenAI did the hearing, so `audioSeconds` is not priced as Cloudflare's. */
+  heardByOpenAi?: boolean
 }
 
 export type DayUsage = {
@@ -51,6 +55,10 @@ export type DayUsage = {
   replyCalls: number
   inputTokens: number
   outputTokens: number
+  /** Seconds of recording OpenAI transcribed. Kept apart: they are not Cloudflare neurons. */
+  openAiTranscribeSeconds: number
+  /** Dollars of OpenAI hearing and voice, priced as each call came back. Replies are priced from their tokens. */
+  openAiDollars: number
 }
 
 export const emptyDayUsage = (): DayUsage => ({
@@ -61,6 +69,8 @@ export const emptyDayUsage = (): DayUsage => ({
   replyCalls: 0,
   inputTokens: 0,
   outputTokens: 0,
+  openAiTranscribeSeconds: 0,
+  openAiDollars: 0,
 })
 
 export type ChatRating = {
@@ -178,6 +188,52 @@ export const prices = {
   freeNeuronsPerDay: 10_000,
 } as const
 
+/**
+ * OpenAI list prices, read from https://developers.openai.com/api/docs/pricing
+ * and the gpt-audio-1.5 model page on the date below. The voice model bills
+ * text and audio tokens separately, per million.
+ */
+export const openAiPrices = {
+  checkedOn: '2026-12-28',
+  voiceTextInPerMillion: 2.5,
+  voiceTextOutPerMillion: 10,
+  voiceAudioInPerMillion: 32,
+  voiceAudioOutPerMillion: 64,
+  // gpt-transcribe.
+  transcriptionPerMinute: 0.0045,
+} as const
+
+/** Dollars for one OpenAI voice clip, from the tokens it reported. */
+export function openAiVoiceDollars(usage: {
+  textInTokens: number
+  textOutTokens: number
+  audioInTokens: number
+  audioOutTokens: number
+}): number {
+  return (
+    (usage.textInTokens * openAiPrices.voiceTextInPerMillion +
+      usage.textOutTokens * openAiPrices.voiceTextOutPerMillion +
+      usage.audioInTokens * openAiPrices.voiceAudioInPerMillion +
+      usage.audioOutTokens * openAiPrices.voiceAudioOutPerMillion) /
+    1_000_000
+  )
+}
+
+export const openAiTranscriptionDollars = (seconds: number) => (seconds / 60) * openAiPrices.transcriptionPerMinute
+
+/**
+ * What to add to the day's use after a line was spoken, or null when it cost
+ * nothing (the tablet voice, or a replay from the cache).
+ */
+export function spokenUsage(outcome: {
+  billedChars: number
+  openAi: { textInTokens: number; textOutTokens: number; audioInTokens: number; audioOutTokens: number } | null
+}): Partial<DayUsage> | null {
+  if (outcome.openAi) return { speakCalls: 1, openAiDollars: openAiVoiceDollars(outcome.openAi) }
+  if (outcome.billedChars > 0) return { speakChars: outcome.billedChars, speakCalls: 1 }
+  return null
+}
+
 export type ReplyPrice = {
   inputPerMillion: number
   outputPerMillion: number
@@ -188,6 +244,7 @@ export type ReplyPrice = {
 /** Dollars per million tokens for the reply models the lab might be pointed at. */
 export function replyPrice(model: string): ReplyPrice | null {
   if (/llama-3\.3-70b-instruct-fp8-fast$/.test(model)) return { inputPerMillion: 0.293, outputPerMillion: 2.253, onWorkersAi: true }
+  if (/^gpt-6-luna/.test(model)) return { inputPerMillion: 0.1, outputPerMillion: 0.5, onWorkersAi: false }
   if (/^claude-haiku-5/.test(model)) return { inputPerMillion: 0.1, outputPerMillion: 0.5, onWorkersAi: false }
   if (/^claude-haiku-4/.test(model)) return { inputPerMillion: 1, outputPerMillion: 5, onWorkersAi: false }
   if (/^claude-sonnet-5/.test(model)) return { inputPerMillion: 2, outputPerMillion: 10, onWorkersAi: false }
@@ -195,7 +252,9 @@ export function replyPrice(model: string): ReplyPrice | null {
   return null
 }
 
-type Billable = Pick<DayUsage, 'speakChars' | 'transcribeSeconds' | 'inputTokens' | 'outputTokens'>
+type Billable = Pick<DayUsage, 'speakChars' | 'transcribeSeconds' | 'inputTokens' | 'outputTokens'> & {
+  openAiDollars?: number
+}
 
 const replyDollars = (use: Pick<Billable, 'inputTokens' | 'outputTokens'>, price: ReplyPrice) =>
   (use.inputTokens / 1_000_000) * price.inputPerMillion + (use.outputTokens / 1_000_000) * price.outputPerMillion
@@ -218,7 +277,8 @@ export function dollarsFor(use: Billable, reply: ReplyPrice | null): number | nu
   return (
     (use.speakChars / 1000) * prices.voicePerThousandChars +
     (use.transcribeSeconds / 60) * prices.transcriptionPerMinute +
-    replyDollars(use, reply)
+    replyDollars(use, reply) +
+    (use.openAiDollars ?? 0)
   )
 }
 
@@ -239,9 +299,10 @@ export function costPerTenTurns(turns: readonly TurnRecord[], reply: ReplyPrice 
       dollarsFor(
         {
           speakChars: turn.spokenChars,
-          transcribeSeconds: turn.audioSeconds,
+          transcribeSeconds: turn.heardByOpenAi ? 0 : turn.audioSeconds,
           inputTokens: turn.inputTokens,
           outputTokens: turn.outputTokens,
+          openAiDollars: turn.openAiDollars ?? 0,
         },
         reply,
       ) ?? 0
@@ -488,6 +549,13 @@ export function buildSummary(
     `- Whole trial: ${total.speakChars} characters of cloud voice, ${Math.round(total.transcribeSeconds)} s transcribed, ${total.replyCalls} replies` +
       (totalDollars === null ? '.' : `. About $${totalDollars.toFixed(2)} at list prices.`),
   )
+  if (total.openAiDollars > 0 || total.openAiTranscribeSeconds > 0) {
+    lines.push(
+      `- Of that, OpenAI hearing and voice: about $${total.openAiDollars.toFixed(2)} ` +
+        `(${Math.round(total.openAiTranscribeSeconds)} s transcribed; $${today.openAiDollars.toFixed(2)} today). ` +
+        'None of it counts against the Workers AI neurons.',
+    )
+  }
 
   if (log.notes.tablet.trim()) lines.push('', '## Tablet notes', log.notes.tablet.trim())
   return lines.join('\n')

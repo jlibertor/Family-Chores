@@ -11,7 +11,7 @@ import './fishtalk.css'
 import { ConversationSection } from './ConversationSection'
 import { DeviceSection } from './DeviceSection'
 import { describeHost } from './deviceInfo.ts'
-import { sanitizeVoiceSettings, type VoiceSettings } from './fishVoices.ts'
+import { adoptOpenAiVoices, sanitizeVoiceSettings, type VoiceSettings } from './fishVoices.ts'
 import { createLabApi, type LabStatus } from './labApi'
 import { errorText, readStored, storageKeys, writeStored, type LabShared } from './labShared'
 import { RecognitionSection } from './RecognitionSection'
@@ -78,6 +78,7 @@ export default function FishTalkLab({
   const [changes, setChanges] = useState(0)
   const [save, setSave] = useState<SaveState>({ state: 'idle', at: null, error: '' })
   const [names, setNames] = useState<Record<string, string>>(loadNames)
+  const [openAiNotice, setOpenAiNotice] = useState(false)
 
   const stoppers = useRef(new Set<() => void>())
   const lastTouch = useRef(0)
@@ -112,9 +113,15 @@ export default function FishTalkLab({
       .then((next) => {
         setStatus(next)
         setStatusError('')
+        // Once per device, when the server first has an OpenAI key.
+        if (next.enabled && next.voice.openai?.available && readStored(storageKeys.openAiAdopted) !== true) {
+          writeStored(storageKeys.openAiAdopted, true)
+          setVoices(adoptOpenAiVoices)
+          setOpenAiNotice(true)
+        }
       })
       .catch((error: unknown) => setStatusError(errorText(error)))
-  }, [api])
+  }, [api, setVoices])
 
   useEffect(() => {
     refreshStatus()
@@ -257,7 +264,8 @@ export default function FishTalkLab({
       <details className="ft-sent">
         <summary>What has left the tablet this sitting ({sentLog.length})</summary>
         <p className="ft-muted">
-          Camera pictures never leave. Sound leaves only while Talk is held. Text goes to the reply model and the cloud voice.
+          Camera pictures never leave. Sound leaves only while Talk is held. Text goes to the reply model and the cloud voice:
+          Cloudflare's, or OpenAI's where that is chosen.
           Leaving this page, or three minutes without a touch once nothing is running, releases the camera and mic and clears
           the conversation.
         </p>
@@ -270,6 +278,16 @@ export default function FishTalkLab({
           {sentLog.length === 0 && <li>Nothing yet.</li>}
         </ul>
       </details>
+
+      {openAiNotice && (
+        <p className="ft-note">
+          OpenAI is now set up on the chores server, so on this device the fish have moved to their OpenAI voices, and hearing
+          and replies go to OpenAI too. Change any of it back on the Voices and Conversation tabs.{' '}
+          <button type="button" className="ft-small" onClick={() => setOpenAiNotice(false)}>
+            OK
+          </button>
+        </p>
+      )}
 
       {statusError && (
         <p className="ft-error">

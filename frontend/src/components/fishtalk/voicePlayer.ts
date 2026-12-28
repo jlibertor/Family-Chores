@@ -1,10 +1,11 @@
 // Talking fish lab: making sound. The tablet's own speech (the browser's
 // speech synthesis, or Fully Kiosk's when the page runs inside Fully) and the
-// cloud voice (MP3 from the Worker, played through Web Audio so two voices
-// can be matched for loudness and given a speed).
+// cloud voices (MP3 from the Worker, played through Web Audio so two voices
+// can be matched for loudness and given a speed). The Cloudflare voice can be
+// played while it arrives; an OpenAI voice comes back whole.
 
-import type { FishVoiceSettings, VoiceEngine } from './fishVoices'
-import type { LabApi } from './labApi'
+import { cloudVoiceRequest, openAiVoicePrefix, type FishVoiceSettings, type VoiceEngine } from './fishVoices.ts'
+import type { LabApi, OpenAiVoiceUsage } from './labApi'
 import { downmixToMono, matchingGain, peakLevel, resample, rmsLevel, speechSampleRate } from './wav.ts'
 
 /** The parts of Fully Kiosk's JavaScript interface the lab uses. */
@@ -29,6 +30,27 @@ export function tabletSpeech(): TabletSpeech {
 
 type Clip = { buffer: AudioBuffer; gain: number }
 
+/** Which cloud voice to ask for. `style` is the written direction an OpenAI voice takes. */
+export type CloudVoiceAsk = { voice: string; style: string }
+
+const isOpenAiVoice = (voice: string) => voice.startsWith(openAiVoicePrefix)
+
+const clipKey = (ask: CloudVoiceAsk, text: string) => `${ask.voice}|${isOpenAiVoice(ask.voice) ? ask.style : ''}|${text}`
+
+const quoted = (text: string) => `"${text.length > 60 ? `${text.slice(0, 57)}…` : text}"`
+
+function bytesFromBase64(encoded: string): ArrayBuffer {
+  const binary = atob(encoded)
+  const bytes = new Uint8Array(binary.length)
+  for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index)
+  return bytes.buffer
+}
+
+/** What one freshly fetched clip cost: Cloudflare bills characters, OpenAI bills tokens. */
+type ClipCost = { billedChars: number; openAi: OpenAiVoiceUsage | null; spoken: string | null }
+
+const noCost: ClipCost = { billedChars: 0, openAi: null, spoken: null }
+
 /** A fraction of a second of silence, played from a tap so later replies are allowed to start on their own. */
 const silentWav =
   'data:audio/wav;base64,UklGRkQDAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YSADAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=='
@@ -49,8 +71,12 @@ function joinBytes(chunks: readonly Uint8Array[]): ArrayBuffer {
 
 export type SpeakOutcome = {
   engine: VoiceEngine
-  /** Characters sent to the cloud voice for this line; 0 for the tablet voice or a replay from the cache. */
+  /** Characters sent to the Cloudflare voice for this line; 0 for any other voice or a replay from the cache. */
   billedChars: number
+  /** What a fresh OpenAI clip used; null for any other voice or a replay from the cache. */
+  openAi: OpenAiVoiceUsage | null
+  /** The words an OpenAI voice actually said, when it was just asked. It can stray from the line. */
+  spoken: string | null
   /** Milliseconds from asking to the sound starting. */
   startMs: number
   /** False when the line was cut off by Stop or by another line. */
@@ -107,19 +133,30 @@ export class VoicePlayer {
   }
 
   /** The cloud clip for a line, fetched once and loudness-matched. */
-  private async clip(text: string, voice: string, signal?: AbortSignal): Promise<{ clip: Clip; billedChars: number }> {
-    const key = `${voice}|${text}`
+  private async clip(text: string, ask: CloudVoiceAsk, signal?: AbortSignal): Promise<{ clip: Clip } & ClipCost> {
+    const key = clipKey(ask, text)
     const cached = this.clips.get(key)
-    if (cached) return { clip: cached, billedChars: 0 }
+    if (cached) return { clip: cached, ...noCost }
 
-    this.onSent(`"${text.length > 60 ? `${text.slice(0, 57)}…` : text}" to the cloud voice`)
+    if (isOpenAiVoice(ask.voice)) {
+      this.onSent(`${quoted(text)} to the OpenAI voice`)
+      try {
+        const speech = await this.api.speakOpenAi(text, ask.voice, ask.style, signal)
+        const clip = await this.keepClip(key, bytesFromBase64(speech.audio))
+        return { clip, billedChars: 0, openAi: speech.usage, spoken: speech.spoken }
+      } finally {
+        this.onSent(null)
+      }
+    }
+
+    this.onSent(`${quoted(text)} to the cloud voice`)
     let bytes: ArrayBuffer
     try {
-      bytes = await this.api.speak(text, voice, signal)
+      bytes = await this.api.speak(text, ask.voice, signal)
     } finally {
       this.onSent(null)
     }
-    return { clip: await this.keepClip(key, bytes), billedChars: text.length }
+    return { clip: await this.keepClip(key, bytes), billedChars: text.length, openAi: null, spoken: null }
   }
 
   /**
@@ -139,13 +176,13 @@ export class VoicePlayer {
     if (!canStreamVoice() || this.elementBusy) return null
     if (!this.element) this.element = new Audio()
     const element = this.element
-    const key = `${voice}|${text}`
+    const key = clipKey({ voice, style: '' }, text)
     const abort = new AbortController()
     const onOuterAbort = () => abort.abort()
     signal?.addEventListener('abort', onOuterAbort, { once: true })
 
     this.elementBusy = true
-    this.onSent(`"${text.length > 60 ? `${text.slice(0, 57)}…` : text}" to the cloud voice`)
+    this.onSent(`${quoted(text)} to the cloud voice`)
     const mediaSource = new MediaSource()
     const url = URL.createObjectURL(mediaSource)
     const chunks: Uint8Array[] = []
@@ -236,13 +273,17 @@ export class VoicePlayer {
     }
   }
 
-  /** The cloud voice saying a line, as 16 kHz mono samples: what the cloud check feeds to transcription. */
-  async cloudSamples(text: string, voice: string, signal?: AbortSignal): Promise<{ samples: Float32Array; billedChars: number }> {
-    const { clip, billedChars } = await this.clip(text, voice, signal)
+  /** A cloud voice saying a line, as 16 kHz mono samples: what the cloud check feeds to transcription. */
+  async cloudSamples(
+    text: string,
+    ask: CloudVoiceAsk,
+    signal?: AbortSignal,
+  ): Promise<{ samples: Float32Array; billedChars: number; openAi: OpenAiVoiceUsage | null; spoken: string | null }> {
+    const { clip, ...cost } = await this.clip(text, ask, signal)
     const mono = downmixToMono(
       Array.from({ length: clip.buffer.numberOfChannels }, (_, index) => clip.buffer.getChannelData(index)),
     )
-    return { samples: resample(mono, clip.buffer.sampleRate, speechSampleRate), billedChars }
+    return { samples: resample(mono, clip.buffer.sampleRate, speechSampleRate), ...cost }
   }
 
   /** Speaks a line and resolves when it ends (or is cut off). `onStart` fires as the sound begins. */
@@ -263,33 +304,29 @@ export class VoicePlayer {
     }
 
     try {
-      if (engine === 'cloud') {
-        // A line not heard before, where the delay matters: play it as it arrives.
-        if (options.stream && !this.clips.has(`${settings.cloud.voice}|${text}`)) {
-          const streamed = await this.streamClip(
-            text,
-            settings.cloud.voice,
-            settings.cloud.rate,
-            settings.cloud.volume,
-            started,
-            options.signal,
-          )
-          if (streamed) return { engine, billedChars: text.length, startMs, finished: streamed.finished }
-          if (turn !== this.generation) return { engine, billedChars: text.length, startMs: 0, finished: false }
+      if (engine !== 'tablet') {
+        const ask = cloudVoiceRequest(settings, engine)
+        const key = clipKey(ask, text)
+        // A Cloudflare line not heard before, where the delay matters: play it as it arrives.
+        if (engine === 'cloud' && options.stream && !this.clips.has(key)) {
+          const streamedCost = { billedChars: text.length, openAi: null, spoken: null }
+          const streamed = await this.streamClip(text, ask.voice, ask.rate, ask.volume, started, options.signal)
+          if (streamed) return { engine, ...streamedCost, startMs, finished: streamed.finished }
+          if (turn !== this.generation) return { engine, ...streamedCost, startMs: 0, finished: false }
           // Not allowed to start by itself here: the clip is already kept, so play it the other way.
-          if (this.clips.has(`${settings.cloud.voice}|${text}`)) {
-            const kept = this.clips.get(`${settings.cloud.voice}|${text}`) as Clip
-            const finished = await this.playClip(kept, settings.cloud.rate, settings.cloud.volume, started)
-            return { engine, billedChars: text.length, startMs, finished }
+          const kept = this.clips.get(key)
+          if (kept) {
+            const finished = await this.playClip(kept, ask.rate, ask.volume, started)
+            return { engine, ...streamedCost, startMs, finished }
           }
         }
-        const { clip, billedChars } = await this.clip(text, settings.cloud.voice, options.signal)
-        if (turn !== this.generation) return { engine, billedChars, startMs: 0, finished: false }
-        const finished = await this.playClip(clip, settings.cloud.rate, settings.cloud.volume, started)
-        return { engine, billedChars, startMs, finished }
+        const { clip, ...cost } = await this.clip(text, ask, options.signal)
+        if (turn !== this.generation) return { engine, ...cost, startMs: 0, finished: false }
+        const finished = await this.playClip(clip, ask.rate, ask.volume, started)
+        return { engine, ...cost, startMs, finished }
       }
       const finished = await this.speakOnTablet(text, settings, started)
-      return { engine, billedChars: 0, startMs, finished }
+      return { engine, ...noCost, startMs, finished }
     } finally {
       if (turn === this.generation) this.onSpeaking(false)
     }

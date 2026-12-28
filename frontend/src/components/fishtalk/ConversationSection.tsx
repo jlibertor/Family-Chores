@@ -12,16 +12,16 @@ import {
   type ConversationPhase,
   type Memory,
 } from './conversation.ts'
-import { fishIds, fishNames, engineNames, type FishId } from './fishVoices.ts'
+import { describeVoice, fishIds, fishNames, type FishId } from './fishVoices.ts'
 import { addressedFish, everyone, greetingFor } from './handsFree.ts'
 import type { TurnOutcome } from './handsFreeController'
 import { HandsFreePanel } from './HandsFreePanel'
-import type { ReplyProviderId } from './labApi'
+import type { ReplyProviderId, TranscriptionProviderId } from './labApi'
 import { errorText, isAbort, type LabShared } from './labShared'
 import { describeMediaError, microphoneSupported, startRecording, type ActiveRecording } from './micRecorder'
 import { stateLabels } from './recognition.ts'
 import { spokenWords } from './selfTest.ts'
-import { addUsage, recordLimit, utcDay, type TurnRecord } from './trialLog.ts'
+import { addUsage, openAiTranscriptionDollars, recordLimit, spokenUsage, utcDay, type TurnRecord } from './trialLog.ts'
 import { encodeWav, maxRecordingSeconds, minRecordingSeconds, silenceRms, speechSampleRate } from './wav.ts'
 
 type Line = {
@@ -51,6 +51,7 @@ export function ConversationSection({ lab }: { lab: LabShared }) {
   const [manual, setManual] = useState<string | null>(people[0] ?? null)
   const [useRecognized, setUseRecognized] = useState(false)
   const [provider, setProvider] = useState<ReplyProviderId | null>(null)
+  const [hearing, setHearing] = useState<TranscriptionProviderId | null>(null)
   const [phase, setPhase] = useState<ConversationPhase>('idle')
   const [memory, setMemory] = useState<Memory>({})
   const [lines, setLines] = useState<Line[]>([])
@@ -105,6 +106,13 @@ export function ConversationSection({ lab }: { lab: LabShared }) {
   const providers = status?.conversation.providers.filter((entry) => entry.available) ?? []
   const activeProvider = provider ?? status?.conversation.provider ?? 'workers-ai'
   const replyModel = providers.find((entry) => entry.id === activeProvider)?.model ?? status?.conversation.model ?? ''
+  const hearingProviders = status?.transcription.providers?.filter((entry) => entry.available) ?? []
+  // Null leaves the choice to the Worker, which is also right for a Worker older than this page.
+  const activeHearing = hearing && hearingProviders.some((entry) => entry.id === hearing) ? hearing : null
+  const hearingModel =
+    hearingProviders.find((entry) => entry.id === (activeHearing ?? status?.transcription.provider))?.model ??
+    status?.transcription.model ??
+    ''
 
   /**
    * One exchange. `auto` is set when hands-free mode heard it: then the
@@ -134,14 +142,27 @@ export function ConversationSection({ lab }: { lab: LabShared }) {
     try {
       let heard = input.kind === 'typed' ? input.text : ''
       let transcribeMs: number | null = null
+      // OpenAI's share of this turn, for the scorecard's cost per ten turns.
+      let heardByOpenAi = false
+      let hearingDollars = 0
       if (input.kind === 'voice') {
         setPhase('transcribing')
         noteSent(`${input.seconds.toFixed(1)} s of recorded audio to transcription`)
         const began = performance.now()
-        const result = await api.transcribe(encodeWav(input.samples, speechSampleRate), abort.signal)
+        const result = await api.transcribe(encodeWav(input.samples, speechSampleRate), abort.signal, activeHearing ?? undefined)
         transcribeMs = performance.now() - began
         noteSent(null)
-        updateLog((log) => addUsage(log, day, { transcribeSeconds: input.seconds, transcribeCalls: 1 }))
+        heardByOpenAi = result.provider === 'openai'
+        hearingDollars = heardByOpenAi ? openAiTranscriptionDollars(input.seconds) : 0
+        updateLog((log) =>
+          addUsage(
+            log,
+            day,
+            heardByOpenAi
+              ? { openAiTranscribeSeconds: input.seconds, openAiDollars: hearingDollars, transcribeCalls: 1 }
+              : { transcribeSeconds: input.seconds, transcribeCalls: 1 },
+          ),
+        )
         heard = result.text
         // With no Talk button, a cough or a clatter can reach here. Fewer than two words is not a question.
         if (!heard || (auto && spokenWords(heard).length < 2)) {
@@ -189,7 +210,7 @@ export function ConversationSection({ lab }: { lab: LabShared }) {
         handsFree: Boolean(auto),
         heard,
         reply: answer.reply,
-        voice: settings.engine === 'cloud' ? `${engineNames.cloud} (${settings.cloud.voice})` : engineNames.tablet,
+        voice: describeVoice(settings),
         transcribeMs,
         replyMs: replyDoneAt - beganReply,
         voiceMs: null,
@@ -224,17 +245,31 @@ export function ConversationSection({ lab }: { lab: LabShared }) {
             inputTokens: answer.usage.inputTokens,
             outputTokens: answer.usage.outputTokens,
             misheard: false,
+            openAiDollars: hearingDollars,
+            heardByOpenAi,
           }
           updateLog((log) => ({ ...log, turns: [...log.turns, record].slice(-recordLimit) }))
         },
       })
-      if (outcome.billedChars > 0) {
+      const used = spokenUsage(outcome)
+      if (used) {
         updateLog((log) => {
-          const withUsage = addUsage(log, day, { speakChars: outcome.billedChars, speakCalls: 1 })
+          const withUsage = addUsage(log, day, used)
           const last = withUsage.turns.length - 1
           return firstWordAt === null || last < 0
             ? withUsage
-            : { ...withUsage, turns: withUsage.turns.map((entry, index) => (index === last ? { ...entry, spokenChars: outcome.billedChars } : entry)) }
+            : {
+                ...withUsage,
+                turns: withUsage.turns.map((entry, index) =>
+                  index === last
+                    ? {
+                        ...entry,
+                        spokenChars: outcome.billedChars,
+                        openAiDollars: (entry.openAiDollars ?? 0) + (used.openAiDollars ?? 0),
+                      }
+                    : entry,
+                ),
+              }
         })
       }
       return 'answered'
@@ -270,7 +305,7 @@ export function ConversationSection({ lab }: { lab: LabShared }) {
           handsFree: true,
           heard: '',
           reply: text,
-          voice: settings.engine === 'cloud' ? `${engineNames.cloud} (${settings.cloud.voice})` : engineNames.tablet,
+          voice: describeVoice(settings),
           transcribeMs: null,
           replyMs: 0,
           voiceMs: null,
@@ -284,8 +319,9 @@ export function ConversationSection({ lab }: { lab: LabShared }) {
     setPhase('speaking')
     try {
       const outcome = await player.speak(text, settings, { signal: abort.signal, stream: true })
-      if (outcome.billedChars > 0) {
-        updateLog((log) => addUsage(log, utcDay(Date.now()), { speakChars: outcome.billedChars, speakCalls: 1 }))
+      const used = spokenUsage(outcome)
+      if (used) {
+        updateLog((log) => addUsage(log, utcDay(Date.now()), used))
         lab.refreshStatus()
       }
     } catch (greetError) {
@@ -444,9 +480,24 @@ export function ConversationSection({ lab }: { lab: LabShared }) {
             </select>
           </label>
         )}
+        {hearingProviders.length > 1 && (
+          <label>
+            Speech heard by
+            <select
+              value={activeHearing ?? status?.transcription.provider ?? 'workers-ai'}
+              onChange={(event) => setHearing(event.target.value as TranscriptionProviderId)}
+            >
+              {hearingProviders.map((entry) => (
+                <option key={entry.id} value={entry.id}>
+                  {entry.name} ({entry.model})
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
         <p className="ft-muted">
-          Voice: {lab.voices[fish].engine === 'cloud' ? `${engineNames.cloud} "${lab.voices[fish].cloud.voice}"` : engineNames.tablet} (change
-          it in Voices). Replies: {replyModel || 'not set up'}.
+          Voice: {describeVoice(lab.voices[fish])} (change it in Voices). Hearing: {hearingModel || 'not set up'}. Replies:{' '}
+          {replyModel || 'not set up'}.
         </p>
       </section>
 

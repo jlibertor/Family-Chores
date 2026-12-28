@@ -4,14 +4,44 @@
 import type { FishId } from './fishVoices'
 import type { Turn } from './conversation'
 
-export type ReplyProviderId = 'workers-ai' | 'claude'
+export type ReplyProviderId = 'workers-ai' | 'openai' | 'claude'
+export type TranscriptionProviderId = 'workers-ai' | 'openai'
 
 export type CloudVoice = { id: string; gender: string; accent: string; traits: string }
 
+/** `id` is what `speak` takes ("openai:coral"); `name` is the voice's own name. */
+export type OpenAiVoice = { id: string; name: string; note: string }
+
+/** The four kinds of token OpenAI's voice model bills at different prices. */
+export type OpenAiVoiceUsage = { textInTokens: number; textOutTokens: number; audioInTokens: number; audioOutTokens: number }
+
+export type OpenAiSpeech = {
+  /** The clip, in base64. */
+  audio: string
+  format: string
+  /** The words the model actually said, which can stray from the line. */
+  spoken: string
+  usage: OpenAiVoiceUsage
+  model: string
+}
+
 export type LabStatus = {
   enabled: boolean
-  voice: { available: boolean; provider: string; model: string; voices: CloudVoice[]; defaults: Record<FishId, string> }
-  transcription: { available: boolean; provider: string; model: string }
+  voice: {
+    available: boolean
+    provider: string
+    model: string
+    voices: CloudVoice[]
+    defaults: Record<FishId, string>
+    /** Missing when the page is newer than the Worker it is talking to. */
+    openai?: { available: boolean; model: string; voices: OpenAiVoice[]; styleChars: number }
+  }
+  transcription: {
+    available: boolean
+    provider: string
+    model: string
+    providers?: { id: TranscriptionProviderId; name: string; model: string; available: boolean }[]
+  }
   conversation: {
     available: boolean
     provider: ReplyProviderId
@@ -86,9 +116,16 @@ export function createLabApi(apiBaseUrl: string, pin: string) {
     /** The same, as a response whose MP3 body can be played while it is still arriving. */
     speakStream: (text: string, voice: string, signal?: AbortSignal) => call('speak', post({ text, voice }, signal)),
 
-    /** A recording as WAV bytes. They are sent as they are, so the Worker does no work on them. */
-    transcribe: (wav: Uint8Array, signal?: AbortSignal) =>
-      json<{ text: string; model: string }>('transcribe', {
+    /** An OpenAI voice: the clip with the words it really said and what it cost. */
+    speakOpenAi: (text: string, voice: string, style: string, signal?: AbortSignal) =>
+      json<OpenAiSpeech>('speak', post({ text, voice, style }, signal)),
+
+    /**
+     * A recording as WAV bytes. They are sent as they are, so the Worker does
+     * no work on them. With no `provider` the Worker picks.
+     */
+    transcribe: (wav: Uint8Array, signal?: AbortSignal, provider?: TranscriptionProviderId) =>
+      json<{ text: string; model: string; provider?: TranscriptionProviderId }>(`transcribe${provider ? `?provider=${provider}` : ''}`, {
         method: 'POST',
         headers: { 'Content-Type': 'audio/wav' },
         body: wav as BodyInit,

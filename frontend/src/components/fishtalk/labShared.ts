@@ -43,6 +43,8 @@ export const storageKeys = {
   trial: 'fishtalk.trial.v1',
   thresholds: 'fishtalk.thresholds.v1',
   names: 'fishtalk.names.v1',
+  /** Set once this device has moved its fish to the OpenAI voices, so it happens only once. */
+  openAiAdopted: 'fishtalk.openai-adopted.v1',
 } as const
 
 export function readStored(key: string): unknown {
