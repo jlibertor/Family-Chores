@@ -170,8 +170,9 @@ export const prices = {
   checkedOn: '2026-12-27',
   voicePerThousandChars: 0.03,
   voiceNeuronsPerThousandChars: 2727.27,
-  transcriptionPerMinute: 0.0005,
-  transcriptionNeuronsPerMinute: 46.63,
+  // Deepgram Nova-3. (Whisper large v3 turbo is a tenth of this, and several times slower.)
+  transcriptionPerMinute: 0.0052,
+  transcriptionNeuronsPerMinute: 472.73,
   /** Workers AI charges $0.011 for a thousand neurons. */
   dollarsPerThousandNeurons: 0.011,
   freeNeuronsPerDay: 10_000,

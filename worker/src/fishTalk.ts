@@ -6,7 +6,7 @@
 // parent PIN before anything under /api/admin/ reaches this module.
 //
 //   speak       text -> Deepgram Aura-2 on Workers AI        -> MP3
-//   transcribe  WAV  -> Whisper large v3 turbo on Workers AI -> text
+//   transcribe  WAV  -> Deepgram Nova-3 on Workers AI        -> text
 //   reply       text -> a chat model on Workers AI           -> one short line
 //               (or Claude, through the Messages API, once a key is added)
 //
@@ -32,6 +32,8 @@ export interface FishTalkEnv {
   FISH_TALK_MODEL?: string;
   /** Ceiling on paid calls per UTC day. */
   FISH_TALK_DAILY_LIMIT?: string;
+  /** "nova-3" (the default) or "whisper". */
+  FISH_TALK_TRANSCRIPTION?: string;
 }
 
 /** Counts paid calls per UTC day somewhere that outlives a Worker instance. */
@@ -62,7 +64,12 @@ export const FISH_IDS = ["benny", "pufferfish"] as const;
 export type FishId = (typeof FISH_IDS)[number];
 
 export const SPEECH_MODEL = "@cf/deepgram/aura-2-en";
-export const TRANSCRIPTION_MODEL = "@cf/openai/whisper-large-v3-turbo";
+// Transcription is what the person waits through first. Measured on the same
+// three-second clip on 2026-12-28, Nova-3 answered in about 0.3 s every time,
+// while Whisper large v3 turbo took anything from 0.7 to 5 s. Nova-3 costs ten
+// times as much, which is still a small part of a turn next to the voice.
+export const TRANSCRIPTION_MODEL = "@cf/deepgram/nova-3";
+export const WHISPER_MODEL = "@cf/openai/whisper-large-v3-turbo";
 export const DEFAULT_REPLY_MODEL = "claude-haiku-5-5";
 export const DEFAULT_WORKERS_AI_REPLY_MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
 
@@ -78,6 +85,8 @@ export const fishTalkLimits = {
   historyTurns: 24,
   /** Base64 characters of audio: about 30 seconds of 16 kHz mono WAV. */
   audioBase64Chars: 1_400_000,
+  /** The same limit for a recording sent as plain bytes. */
+  audioBytes: 1_050_000,
   speakerNameChars: 40,
   dailyCalls: 200,
   /** Characters of saved scorecard JSON. */
@@ -209,8 +218,9 @@ export function buildFishSystemPrompt(
   const character = fishCharacters[fish];
   const speaker = cleanSpeakerName(options.speaker);
   const who = speaker
-    ? `You are talking with ${speaker}. Use their name now and then, not in every reply.`
-    : "You don't know who you are talking with. If it matters, ask who's there.";
+    ? `You are talking with ${speaker}. Use their name now and then, not in every reply. ` +
+      `${speaker} is the only name you have for them: never call them anything else.`
+    : "You don't know who you are talking with, so don't call them by any name. If it matters, ask who's there.";
   const bystanders = options.bystanders
     ? "\n- Other people are within earshot. Keep it general and don't bring up anything personal."
     : "";
@@ -429,7 +439,7 @@ async function status(env: FishTalkEnv, now: number, deps: FishTalkDeps): Promis
     transcription: {
       available: Boolean(env.AI),
       provider: "Cloudflare Workers AI",
-      model: TRANSCRIPTION_MODEL,
+      model: transcriptionModel(env),
     },
     conversation: {
       available: providerAvailable(env, provider),
@@ -484,11 +494,81 @@ async function speak(body: Record<string, unknown>, env: FishTalkEnv): Promise<R
   }
 }
 
+const transcriptionModel = (env: FishTalkEnv) =>
+  env.FISH_TALK_TRANSCRIPTION?.trim().toLowerCase() === "whisper" ? WHISPER_MODEL : TRANSCRIPTION_MODEL;
+
+const whisperPrompt = (names: readonly string[]) =>
+  "Someone in a kitchen is talking to the family's pet fish, Benny and Pufferfish." +
+  (names.length > 0 ? ` People who might be speaking: ${names.join(", ")}.` : "");
+
+type BindingRun = (name: string, input: Record<string, unknown>) => Promise<unknown>;
+
+/** Nova-3's answer keeps the words several layers down. */
+export function readNovaTranscript(result: unknown): string {
+  const body = (result && typeof result === "object" ? result : {}) as {
+    results?: { channels?: { alternatives?: { transcript?: unknown }[] }[] };
+  };
+  const transcript = body.results?.channels?.[0]?.alternatives?.[0]?.transcript;
+  return typeof transcript === "string" ? transcript.trim() : "";
+}
+
+/**
+ * A recording sent as WAV bytes: what the page does. The bytes go to the
+ * model as they are, so the Worker spends no time re-encoding them.
+ */
+async function transcribeBytes(request: Request, env: FishTalkEnv): Promise<Response> {
+  if (!env.AI) return fail(503, "Transcription is not set up: the Worker has no AI binding.");
+
+  const declared = Number(request.headers.get("content-length") ?? 0);
+  if (declared > fishTalkLimits.audioBytes) return fail(413, "That recording is too long.");
+  const bytes = new Uint8Array(await request.arrayBuffer());
+  if (bytes.length > fishTalkLimits.audioBytes) return fail(413, "That recording is too long.");
+  // "RIFF": the page always sends WAV.
+  if (bytes.length < 44 || bytes[0] !== 0x52 || bytes[1] !== 0x49 || bytes[2] !== 0x46 || bytes[3] !== 0x46) {
+    return fail(400, "Send a WAV recording.");
+  }
+
+  const run = env.AI.run as unknown as BindingRun;
+  const audio = () => ({ body: new Blob([bytes], { type: "audio/wav" }).stream(), contentType: "audio/wav" });
+  const viaWhisper = async () => {
+    const result = (await run.call(env.AI, WHISPER_MODEL, {
+      audio: audio(),
+      task: "transcribe",
+      language: "en",
+      vad_filter: true,
+      initial_prompt: whisperPrompt([]),
+    })) as { text?: string };
+    return ok({ text: (result.text ?? "").trim(), model: WHISPER_MODEL });
+  };
+
+  const model = transcriptionModel(env);
+  try {
+    if (model === WHISPER_MODEL) return await viaWhisper();
+    const result = await run.call(env.AI, TRANSCRIPTION_MODEL, {
+      audio: audio(),
+      language: "en",
+      punctuate: true,
+      smart_format: true,
+    });
+    return ok({ text: readNovaTranscript(result), model: TRANSCRIPTION_MODEL });
+  } catch (error) {
+    // Out of allowance is out of allowance for both; anything else, try the other model once.
+    const failure = workersAiFailure(error, "Transcription");
+    if (failure.status === 429 || model === WHISPER_MODEL) return failure;
+    try {
+      return await viaWhisper();
+    } catch (secondError) {
+      return workersAiFailure(secondError, "Transcription");
+    }
+  }
+}
+
+/** The earlier form: base64 inside JSON, straight to Whisper. Kept so a page loaded before the change still works. */
 async function transcribe(body: Record<string, unknown>, env: FishTalkEnv): Promise<Response> {
   if (!env.AI) return fail(503, "Transcription is not set up: the Worker has no AI binding.");
 
   const audio = body.audio;
-  // The page always sends WAV; "UklGR" is "RIFF" in base64.
+  // "UklGR" is "RIFF" in base64.
   if (typeof audio !== "string" || !audio.startsWith("UklGR")) return fail(400, "Send a WAV recording as base64.");
   if (audio.length > fishTalkLimits.audioBase64Chars) return fail(413, "That recording is too long.");
 
@@ -496,21 +576,19 @@ async function transcribe(body: Record<string, unknown>, env: FishTalkEnv): Prom
   const names = Array.isArray(body.names)
     ? body.names.map(cleanSpeakerName).filter((name): name is string => name !== null).slice(0, 6)
     : [];
-  const initialPrompt =
-    "Someone in a kitchen is talking to the family's pet fish, Benny and Pufferfish." +
-    (names.length > 0 ? ` People who might be speaking: ${names.join(", ")}.` : "");
 
   try {
-    const result = await env.AI.run(TRANSCRIPTION_MODEL, {
+    const result = await env.AI.run(WHISPER_MODEL, {
       audio,
       task: "transcribe",
       language: "en",
       vad_filter: true,
-      initial_prompt: initialPrompt,
+      initial_prompt: whisperPrompt(names),
     });
     return ok({
       text: (result.text ?? "").trim(),
       durationSeconds: result.transcription_info?.duration ?? null,
+      model: WHISPER_MODEL,
     });
   } catch (error) {
     return workersAiFailure(error, "Transcription");
@@ -748,12 +826,19 @@ export async function handleFishTalkRequest(
     return fail(403, "The talking fish lab is switched off. Set FISH_TALK_ENABLED to \"true\" on the Worker.");
   }
 
+  const limitReached = () =>
+    fail(429, `The lab's daily limit of ${dailyLimit(env)} calls has been reached. It resets at midnight UTC.`);
+
+  // A recording arrives as plain WAV bytes, not JSON.
+  if (route === "transcribe" && (request.headers.get("content-type") ?? "").toLowerCase().startsWith("audio/")) {
+    if (!(await takeCall(env, now, deps))) return limitReached();
+    return transcribeBytes(request, env);
+  }
+
   const body = await readBody(request);
   if (!body) return fail(400, "Send a JSON body.");
 
-  if (!(await takeCall(env, now, deps))) {
-    return fail(429, `The lab's daily limit of ${dailyLimit(env)} calls has been reached. It resets at midnight UTC.`);
-  }
+  if (!(await takeCall(env, now, deps))) return limitReached();
 
   if (route === "speak") return speak(body, env);
   if (route === "transcribe") return transcribe(body, env);

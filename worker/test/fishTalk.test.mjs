@@ -3,6 +3,9 @@ import test, { beforeEach } from 'node:test'
 
 import {
   DEFAULT_WORKERS_AI_REPLY_MODEL,
+  TRANSCRIPTION_MODEL,
+  WHISPER_MODEL,
+  readNovaTranscript,
   FISH_TALK_PREFIX,
   auraVoices,
   buildFishSystemPrompt,
@@ -754,4 +757,109 @@ test('a Claude that cannot be reached, or answers with something unreadable, is 
 
   const limited = fakeClaude({ type: 'error', error: { type: 'rate_limit_error', message: 'slow down' } }, 429)
   assert.equal((await call(request(), env, { fetch: limited.fetch })).status, 429)
+})
+
+// ------------------------------------------------ transcription, as WAV bytes
+
+/** A WAV header and some samples: enough to pass for a recording. */
+const wavBytes = (seconds = 1) => {
+  const bytes = new Uint8Array(44 + Math.round(seconds * 32_000))
+  bytes.set([0x52, 0x49, 0x46, 0x46]) // "RIFF"
+  return bytes
+}
+const postWav = (bytes, type = 'audio/wav') =>
+  new Request(`https://example.test${FISH_TALK_PREFIX}transcribe`, { method: 'POST', headers: { 'Content-Type': type }, body: bytes })
+const novaAnswer = (transcript) => ({ results: { channels: [{ alternatives: [{ transcript, confidence: 0.98 }] }] } })
+
+test('a recording sent as bytes goes to Nova-3 untouched, with punctuation asked for', async () => {
+  const ai = fakeAi(() => novaAnswer('  Benny, what time is it?  '))
+  const sentBytes = wavBytes(2)
+  const response = await call(postWav(sentBytes), { ...enabled, AI: ai })
+  assert.equal(response.status, 200)
+  assert.deepEqual(await response.json(), { ok: true, text: 'Benny, what time is it?', model: TRANSCRIPTION_MODEL })
+
+  assert.equal(ai.calls.length, 1)
+  const { model, inputs } = ai.calls[0]
+  assert.equal(model, '@cf/deepgram/nova-3')
+  assert.equal(inputs.audio.contentType, 'audio/wav')
+  assert.equal(inputs.punctuate, true)
+  assert.equal(inputs.language, 'en')
+  // The model is handed exactly the bytes the page sent.
+  const received = new Uint8Array(await new Response(inputs.audio.body).arrayBuffer())
+  assert.equal(received.length, sentBytes.length)
+  assert.deepEqual([...received.slice(0, 4)], [0x52, 0x49, 0x46, 0x46])
+})
+
+test('bytes that are not a WAV, or too many of them, are refused before any paid call', async () => {
+  const ai = fakeAi(() => novaAnswer('x'))
+  const env = { ...enabled, AI: ai }
+  assert.equal((await call(postWav(new Uint8Array(2000)), env)).status, 400)
+  assert.equal((await call(postWav(wavBytes(0)).clone(), env)).status === 200, true, 'a header alone is still a WAV')
+  ai.calls.length = 0
+  assert.equal((await call(postWav(new Uint8Array(10)), env)).status, 400)
+  const tooLong = new Uint8Array(fishTalkLimits.audioBytes + 1)
+  tooLong.set([0x52, 0x49, 0x46, 0x46])
+  assert.equal((await call(postWav(tooLong), env)).status, 413)
+  assert.equal(ai.calls.length, 0)
+  assert.equal((await call(postWav(wavBytes()), enabled)).status, 503, 'no AI binding')
+  assert.equal((await call(postWav(wavBytes()), { AI: ai })).status, 403, 'lab switched off')
+})
+
+test('a recording counts against the daily limit like any other paid call', async () => {
+  const ai = fakeAi(() => novaAnswer('hello there'))
+  const env = { ...enabled, AI: ai, FISH_TALK_DAILY_LIMIT: '1' }
+  const deps = { now: () => Date.UTC(2026, 11, 28, 9) }
+  assert.equal((await call(postWav(wavBytes()), env, deps)).status, 200)
+  assert.equal((await call(postWav(wavBytes()), env, deps)).status, 429)
+  assert.equal(ai.calls.length, 1)
+})
+
+test('if Nova-3 fails, Whisper is tried once with the same recording', async () => {
+  const ai = fakeAi(({ model }) => {
+    if (model === TRANSCRIPTION_MODEL) throw new Error('5007: model unavailable')
+    return { text: ' Benny what time is it ' }
+  })
+  const response = await call(postWav(wavBytes()), { ...enabled, AI: ai })
+  assert.deepEqual(await response.json(), { ok: true, text: 'Benny what time is it', model: WHISPER_MODEL })
+  assert.deepEqual(ai.calls.map((entry) => entry.model), [TRANSCRIPTION_MODEL, WHISPER_MODEL])
+  assert.equal(ai.calls[1].inputs.audio.contentType, 'audio/wav')
+
+  const bothDown = fakeAi(() => {
+    throw new Error('5007: model unavailable')
+  })
+  assert.equal((await call(postWav(wavBytes()), { ...enabled, AI: bothDown })).status, 502)
+  assert.equal(bothDown.calls.length, 2)
+})
+
+test('a used-up allowance is not retried on the other model', async () => {
+  const ai = fakeAi(() => {
+    throw new Error('4006: you have used up your daily free allocation of 10,000 neurons')
+  })
+  assert.equal((await call(postWav(wavBytes()), { ...enabled, AI: ai })).status, 429)
+  assert.equal(ai.calls.length, 1)
+})
+
+test('FISH_TALK_TRANSCRIPTION switches back to Whisper, and status says which is in use', async () => {
+  const ai = fakeAi(() => ({ text: 'hello' }))
+  const env = { ...enabled, AI: ai, FISH_TALK_TRANSCRIPTION: 'whisper' }
+  const body = await (await call(postWav(wavBytes()), env)).json()
+  assert.equal(body.model, WHISPER_MODEL)
+  assert.equal(ai.calls[0].model, WHISPER_MODEL)
+
+  assert.equal((await (await call(get('status'), env)).json()).transcription.model, WHISPER_MODEL)
+  assert.equal((await (await call(get('status'), { ...enabled, AI: ai })).json()).transcription.model, TRANSCRIPTION_MODEL)
+})
+
+test('silence, and answers in an unexpected shape, read as no words', async () => {
+  assert.equal(readNovaTranscript(novaAnswer('')), '')
+  assert.equal(readNovaTranscript({ results: { channels: [] } }), '')
+  assert.equal(readNovaTranscript(null), '')
+  assert.equal(readNovaTranscript({ results: { channels: [{ alternatives: [{ transcript: 42 }] }] } }), '')
+  const ai = fakeAi(() => novaAnswer(''))
+  assert.equal((await (await call(postWav(wavBytes()), { ...enabled, AI: ai })).json()).text, '')
+})
+
+test('the fish are told the one name they may use, and to use none for a stranger', () => {
+  assert.match(buildFishSystemPrompt('pufferfish', { speaker: 'Dad' }), /Dad is the only name you have for them: never call them anything else/)
+  assert.match(buildFishSystemPrompt('benny', { speaker: null }), /don't call them by any name/)
 })

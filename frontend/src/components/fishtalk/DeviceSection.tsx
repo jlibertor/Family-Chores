@@ -18,7 +18,7 @@ import {
 } from './selfTest.ts'
 import { addUsage, utcDay } from './trialLog.ts'
 import { fullyBridge, tabletSpeech } from './voicePlayer'
-import { bytesToBase64, encodeWav, speechSampleRate } from './wav.ts'
+import { encodeWav, speechSampleRate } from './wav.ts'
 
 type Permission = 'granted' | 'denied' | 'prompt' | 'unknown'
 
@@ -185,7 +185,7 @@ export function DeviceSection({ lab }: { lab: LabShared }) {
     set('transcription', { state: 'running' })
     try {
       noteSent('the cloud voice clip to transcription')
-      const heard = await api.transcribe(bytesToBase64(encodeWav(samples, speechSampleRate)), [], abort.signal)
+      const heard = await api.transcribe(encodeWav(samples, speechSampleRate), abort.signal)
       updateLog((log) => addUsage(log, day, { transcribeSeconds: samples.length / speechSampleRate, transcribeCalls: 1 }))
       const score = heardScore(selfTestLine, heard.text)
       set('transcription', {

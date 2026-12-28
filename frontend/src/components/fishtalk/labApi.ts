@@ -86,8 +86,14 @@ export function createLabApi(apiBaseUrl: string, pin: string) {
     /** The same, as a response whose MP3 body can be played while it is still arriving. */
     speakStream: (text: string, voice: string, signal?: AbortSignal) => call('speak', post({ text, voice }, signal)),
 
-    transcribe: (audio: string, names: readonly string[], signal?: AbortSignal) =>
-      json<{ text: string; durationSeconds: number | null }>('transcribe', post({ audio, names }, signal)),
+    /** A recording as WAV bytes. They are sent as they are, so the Worker does no work on them. */
+    transcribe: (wav: Uint8Array, signal?: AbortSignal) =>
+      json<{ text: string; model: string }>('transcribe', {
+        method: 'POST',
+        headers: { 'Content-Type': 'audio/wav' },
+        body: wav as BodyInit,
+        signal,
+      }),
 
     reply: (
       input: {
