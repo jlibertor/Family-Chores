@@ -169,6 +169,16 @@ The final capped mood is the **worse** of the base mood and the ceiling.
 > kid in a big family could grind chores all day and still watch the tank sulk in
 > `hungry` — their effort is now always visible at `peckish` or better.
 
+**Who counts as an "active child" (2026-09-04).** Only children who have recorded at
+least one chore (any chore) in the last `aquariumParticipationWindowDays` = 14 days.
+A child member who is in the family list but not in the chore routine — the case that
+prompted this: a fourth child added 2026-08-17 with zero completions three weeks later —
+used to make `happy` impossible and `content` need every other kid on the same day, so
+the mystery chest only ever produced the old boot. A child who starts doing chores joins
+the cap automatically; one who stops for a fortnight drops out of it. The window is a
+cheap per-child index seek on the polled path (`worker/test/readCost.test.mjs`), and
+`?debug=1` reports it as `rules.participation_window_days`.
+
 ## Step 3 — Overrides and the mood floor
 
 `getAquariumMood` applies everything in this order:
@@ -261,6 +271,27 @@ For the record, all shipped together:
 6. **"Everything good" expiry resets `last_fed_at`** — graceful decay, no cliff-drop.
 
 ---
+
+## Fish texts: how often the family hears about the mood (2026-10-26)
+
+Jeremy's rule: **at most two chore-mood texts per household day, both in the evening;
+most days just one.**
+
+- **8pm check-in** (`runDailyBennyMoodMessage`): one text a day, every day, keyed to the
+  tank mood — cheerful, casual or despairing. This is the message.
+- **Evening hunger nudge** (`runFishHungerNotification`): only when the tank is below
+  peckish, only between **5pm and 8pm** (`hungerSendHour`), and only **once a day** — the
+  group text or the per-kid accountability nudges, whichever fires first
+  (`hungerTextAlreadySentToday`). Skips log as `outside_evening_window` /
+  `daily_hunger_limit`. The old hourly cadence with 12h/6h/3h per-mood cooldowns is gone
+  in effect (the cooldowns still exist underneath).
+- Not counted against the two: reward thank-yous (8pm, per kid who did chores), the cat
+  warning, periscope photos, egg/hatch texts. Weekday 9am-3pm block, the nightly
+  **8:30pm-midnight cutoff** (2026-10-27, Jeremy: no texts at all after 8:30pm; both in
+  `worker/src/workdayQuiet.ts`, applied in `getSmsRecipientState`, test mode included,
+  only the parent "send test text" button bypasses) and per-member quiet hours apply to
+  everything. The 9pm daily-mood retry tick is therefore dead: a failed 8pm send is a
+  missed night.
 
 ## FAQ for parents: "Why didn't my kid's chore raise the mood?"
 

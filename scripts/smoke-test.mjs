@@ -47,7 +47,8 @@ assert(Array.isArray(status.suggestions), 'Status endpoint should return suggest
 const notes = await request('/api/notes')
 assert(Array.isArray(notes.notes), 'Notes endpoint should return notes.')
 
-const aquarium = await request('/api/aquarium')
+// The polled payload is deliberately lean; mood diagnostics are opt-in.
+const aquarium = await request('/api/aquarium?debug=1')
 const aquariumMoods = new Set(['happy', 'content', 'peckish', 'hungry', 'very_hungry', 'sad'])
 assert(Array.isArray(aquarium.aquarium?.creatures), 'Aquarium endpoint should return active creatures.')
 assert(aquariumMoods.has(aquarium.aquarium?.state?.mood), 'Aquarium endpoint should return a supported mood.')
@@ -55,6 +56,24 @@ assert(
   aquarium.aquarium.state.mood === aquarium.aquarium.moodDebug?.mood?.final,
   'Aquarium state and mood diagnostics should agree.',
 )
+
+const pollPayload = await request('/api/aquarium')
+assert(
+  Array.isArray(pollPayload.aquarium?.leaderboard?.today),
+  'The polled payload should still carry today\'s leaderboard.',
+)
+assert(
+  pollPayload.aquarium?.moodDebug === undefined && pollPayload.aquarium?.yesterdayCompletions === undefined,
+  'The polled payload should not carry the expensive diagnostics.',
+)
+
+for (const range of ['today', 'yesterday', 'allTime']) {
+  const board = await request(`/api/aquarium/leaderboard?range=${range}`)
+  assert(Array.isArray(board.leaderboard), `Leaderboard endpoint should return rows for ${range}.`)
+}
+
+const badRange = await fetch(`${apiBase}/api/aquarium/leaderboard?range=forever`)
+assert(badRange.status === 400, 'Leaderboard endpoint should reject an unknown range.')
 
 const invalidHookCycle = await fetch(`${apiBase}/api/aquarium/hook-take`, {
   method: 'POST',
@@ -177,16 +196,25 @@ assert(nicknameChore.chore.feeds_aquarium === 1, 'New chores should feed the aqu
 const nicknameMemberChores = await request(`/api/members/${temporaryMember.member.id}/chores`)
 const publicNicknameChore = nicknameMemberChores.chores.find((chore) => chore.id === nicknameChore.chore.id)
 assert(publicNicknameChore, 'Nickname chore should appear for the nickname member.')
+// Chores are wide open (2026-11-24): a chore saved as "assigned" to one member
+// is listed for everybody and anybody may log it, any number of times.
+const otherMemberId = members.members.find((member) => member.id !== temporaryMember.member.id).id
+const otherMemberChores = await request(`/api/members/${otherMemberId}/chores`)
 assert(
-  publicNicknameChore.responsible_member_name === longNickname ||
-    publicNicknameChore.assigned_member_name === longNickname,
-  'Public chore responses should show the full nickname.',
+  otherMemberChores.chores.some((chore) => chore.id === nicknameChore.chore.id),
+  'A chore should be listed for every member, not only the one it was assigned to.',
 )
 assert(
-  publicNicknameChore.responsible_member_avatar_id === 'frog-wizard' ||
-    publicNicknameChore.assigned_member_avatar_id === 'frog-wizard',
-  'Public chore responses should include the member avatar id.',
+  new Set(otherMemberChores.chores.map((chore) => chore.id)).size === otherMemberChores.chores.length,
+  'Each chore should be listed exactly once.',
 )
+for (const attempt of [1, 2]) {
+  const openCompletion = await request('/api/completions', {
+    method: 'POST',
+    body: JSON.stringify({ memberId: otherMemberId, choreId: nicknameChore.chore.id, notes: `Smoke test open completion ${attempt}` }),
+  })
+  assert(openCompletion.completion?.id, `Any member should be able to log any chore (attempt ${attempt}).`)
+}
 
 const nicknameCompletion = await request('/api/completions', {
   method: 'POST',
@@ -296,16 +324,6 @@ assert(blankNicknameChore.chore?.id, 'Admin chores endpoint should create a blan
 const blankNicknameMemberChores = await request(`/api/members/${blankNicknameMember.member.id}/chores`)
 const publicBlankNicknameChore = blankNicknameMemberChores.chores.find((chore) => chore.id === blankNicknameChore.chore.id)
 assert(publicBlankNicknameChore, 'Blank nickname chore should appear for the blank nickname member.')
-assert(
-  publicBlankNicknameChore.responsible_member_name === 'Smoke Test Blank Nickname' ||
-    publicBlankNicknameChore.assigned_member_name === 'Smoke Test Blank Nickname',
-  'Public chore responses should fall back to the real name when nickname is blank.',
-)
-assert(
-  publicBlankNicknameChore.responsible_member_avatar_id === 'black-cat' ||
-    publicBlankNicknameChore.assigned_member_avatar_id === 'black-cat',
-  'Public chore responses should include avatar id when nickname is blank.',
-)
 
 const deletedBlankNicknameChore = await request(`/api/admin/chores/${blankNicknameChore.chore.id}`, {
   method: 'DELETE',
