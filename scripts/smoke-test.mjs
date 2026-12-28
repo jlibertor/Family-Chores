@@ -411,4 +411,24 @@ const recent = await request('/api/admin/completions', {
 })
 assert(Array.isArray(recent.completions) && recent.completions.length > 0, 'Recent completions should return rows.')
 
+// Talking fish lab: only the checks that cost nothing. The paid calls (voice,
+// transcription, replies) are exercised by the lab's own "Check the cloud" button.
+const labWithoutPin = await fetch(`${apiBase}/api/admin/fish-talk/status`)
+assert(labWithoutPin.status === 401, 'The talking fish lab should require a PIN.')
+const labSpeakWithoutPin = await fetch(`${apiBase}/api/admin/fish-talk/speak`, {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify({ text: 'Hello', voice: 'aries' }),
+})
+assert(labSpeakWithoutPin.status === 401, 'The talking fish voice route should require a PIN.')
+
+const lab = await request('/api/admin/fish-talk/status', {
+  headers: { 'X-Parent-Pin': parentPin },
+})
+assert(typeof lab.enabled === 'boolean', 'Talking fish status should say whether the lab is switched on.')
+assert(lab.limits?.dailyCalls > 0, 'Talking fish status should report the daily call limit.')
+assert(lab.usage?.durable === true, 'The talking fish call count should be kept in the database.')
+assert(Array.isArray(lab.voice?.voices) && lab.voice.voices.length > 0, 'Talking fish status should list cloud voices.')
+assert(!JSON.stringify(lab).includes(parentPin), 'Talking fish status must not echo the PIN.')
+
 console.log('Smoke checks passed.')

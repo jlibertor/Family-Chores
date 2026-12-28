@@ -14,12 +14,13 @@ npm workspaces (`frontend`, `worker`), TypeScript throughout, deployed on Cloudf
 | `frontend/src/App.tsx`, `App.css` | App shell, record flow, parent setup. Large files. |
 | `frontend/src/components/aquarium/` | The tank. `AquariumView.tsx` is the (very large) view; each behaviour lives in its own pure-logic module beside it (`pleco.ts`, `congaLine.ts`, `tankMood.ts`, `eggHatch.ts`, ...). |
 | `frontend/src/components/story/`, `bugs/` | Story engine and Bug Box. |
+| `frontend/src/components/fishtalk/` | Talking fish lab (Parent): voice audition, on-device face recognition and push-to-talk chat, for a trial on the kitchen tablet. Loaded lazily. |
 | `frontend/public/sounds/fish/` | Tank sound clips, named `kebab-name-N.mp3`. |
 | `frontend/test/` | `node:test` unit tests (`*.test.mjs`) for the pure-logic modules. |
 | `worker/src/index.ts` | The whole Cloudflare Worker API, cron handlers and mood math (~6,900 lines). |
-| `worker/src/*.ts` | Small pure modules pulled out of `index.ts` (`eggWindow.ts`, `eveningEdition.ts`, `workdayQuiet.ts`, ...). |
+| `worker/src/*.ts` | Small pure modules pulled out of `index.ts` (`eggWindow.ts`, `eveningEdition.ts`, `workdayQuiet.ts`, ...). `fishTalk.ts` and `fishTalkStore.ts` are the talking fish lab's routes (`/api/admin/fish-talk/`). |
 | `worker/test/` | `node:test` unit tests for those modules. |
-| `worker/wrangler.toml` | Worker config: D1 binding `DB`, cron triggers, non-secret vars. |
+| `worker/wrangler.toml` | Worker config: D1 binding `DB`, Workers AI binding `AI`, cron triggers, non-secret vars. |
 | `database/migrations/` | D1 SQL migrations, `NNNN_description.sql`, applied in order. |
 | `scripts/` | `smoke-test.mjs`, `deploy-prod.mjs`, plus PowerShell/Python helpers. |
 | `scripts.config.json` | Machine-readable index of the npm scripts (used by an external launcher). |
@@ -53,6 +54,10 @@ npm run smoke                    # API smoke test; needs the local Worker runnin
 
 `npm run smoke` targets `http://127.0.0.1:8787` unless `API_BASE_URL` is set, and writes disposable rows, so do not point it at production casually.
 
+The frontend's `predev` and `prebuild` hooks run `scripts/copy-face-models.mjs`, which copies the talking fish lab's face-model files from `node_modules` into `frontend/public/models/` (git-ignored).
+
+`.claude/launch.json` has `worker-lab-test` (the Worker with a throwaway local PIN, so no real PIN is needed to test Parent pages) and `frontend-lab-test` (Vite on port 5180). Workers AI has no local emulation: calls made through a local Worker are real and count against the account's daily allowance.
+
 Deploy (production; never run without the user asking):
 
 ```bash
@@ -75,7 +80,7 @@ npm run deploy:frontend   # wrangler pages deploy dist only (no build)
 - `docs/architecture/ARCHITECTURE.md`, `DATA_MODEL.md`: system shape and schema.
 - `docs/features/`: one doc per feature. Start with `AQUARIUM_MOOD.md` (chore to mood math), `TANK_EVENTS.md` (canonical backlog of tank events, with `TANK_EVENTS_DESIGN_*.md` design sheets), `EGG_HATCH_WINDOW.md`, `EVENING_EDITION.md`, `TANK_SOUNDS.md`, `STORY_ENGINE.md`, `D1_READ_BUDGET.md`.
 - `docs/operations/`: `SETUP.md`, `TESTING.md`, `DEPLOYMENT.md`.
-- `docs/handoff/open/` and `completed/`: implementation handoffs; move a file from `open` to `completed` when accepted, never duplicate.
+- `docs/handoff/open/` and `completed/`: implementation handoffs; move a file from `open` to `completed` when accepted, never duplicate. `open/talking_fish_test_plan.md` is the plan, tablet protocol and test notes for the talking fish lab.
 - `docs/history/` and the older copies directly under `docs/` are historical, not the current product contract.
 
 ## Conventions

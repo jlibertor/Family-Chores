@@ -1,0 +1,138 @@
+# Talking fish on the kitchen tablet: test plan
+
+**Follows** `aquarium_ai_debug_page.md` · **Written** 2026-12-27, updated 2026-12-28 · **Status** built and checked on a desktop browser; the tablet trial is still to run (see "Where it stands" at the end)
+
+Jeremy asked for the plan and then for the build to follow it straight through, so this document is both: the decisions taken, the protocol for running the trial on the tablet, and the targets that turn the results into Proceed / Revise / Drop.
+
+## The three bets, and the smallest experiment for each
+
+Everything lives in one plain panel, **Parent → Talking fish lab**, behind the existing PIN. Each test starts and fails on its own.
+
+| Bet | Smallest experiment | Needs |
+| --- | --- | --- |
+| 1. Voices: can both adults tell the fish apart by ear and enjoy them? | Play the same line as Benny and as Pufferfish, in the tablet's own speech and in one cloud voice. Blind, shuffled plays from across the kitchen. Ratings from each adult. | Speaker only. No camera, mic or language model. |
+| 2. Recognition: does the tablet know which adult is there, and admit when it doesn't? | Enroll each adult from several angles, then count one result per fresh walk-up against who it really was. | Camera only. Nothing leaves the tablet. |
+| 3. Conversation: is a short chat fun, fast and correctly remembered? | Push-to-talk (or typed) turns with each fish, manual choice of who is speaking, a made-up fact to test memory. | Mic, cloud transcription, a reply model, a voice. |
+
+## Decisions taken
+
+- **Cloud voice: Deepgram Aura-2 through Cloudflare Workers AI** (`@cf/deepgram/aura-2-en`). It runs on the existing Cloudflare account through a Worker binding, so there is no new account or key. Forty voices; starting picks are `aries` for Benny (warm, energetic) and `draco` for Pufferfish (British baritone). A speed-and-pitch slider per fish pushes them further apart.
+- **Tablet voice: the browser's speech synthesis**, or Fully Kiosk's `fully.textToSpeech` when the page runs inside Fully. Android WebView does not expose `speechSynthesis` at all, so which one applies depends on the kiosk app (first item on the tablet checklist).
+- **Transcription: Whisper large v3 turbo through Workers AI** (`@cf/openai/whisper-large-v3-turbo`). Same binding. The tablet records only while Talk is held and sends a 16 kHz mono WAV.
+- **Conversation: Llama 3.3 70B through Workers AI** (`@cf/meta/llama-3.3-70b-instruct-fp8-fast`). Jeremy chose "Workers AI only" so that nothing needs an API key: the same binding that does the voice and the transcription also writes the replies. Each fish's instructions carry three example lines in its voice, which holds the character better than adjectives alone on a model this size.
+- **Claude is optional, for comparison.** The Worker also has a Claude path (`claude-haiku-5-5` by default, `FISH_TALK_MODEL` changes it). It stays dormant until `ANTHROPIC_API_KEY` is added as a Worker secret; then the Conversation section shows a "Replies written by" choice. Try it if the Llama characters feel flat.
+- **Replies are spoken as they arrive.** The cloud voice is generated at about the speed it is spoken, so waiting for the whole clip added its full length (2.5 to 6 seconds) to the delay. Conversation replies now start playing after about half a second. Audition clips are still fetched whole, because loudness matching needs the whole clip.
+- **Recognition: `@vladmandic/human` (MIT) in the browser.** One library covers detection, alignment and a 1,024-number face descriptor, which is the "additional work" a detector such as MediaPipe leaves undone. Its three model files (9 MB) are copied from `node_modules` into the build, so nothing is fetched from a third party at run time. MediaPipe plus ONNX Runtime Web with an ArcFace-class model is the fallback if accuracy or speed disappoints.
+- **Recognition is only ever a hint for the conversation test.** The lab makes no household API calls that write anything.
+
+## One debug screen under Parent
+
+- A strip at the top shows **Camera on/off**, **Mic on/off**, **Speaking**, what is being sent right now, and a red **Stop all**. Under it, "What has left the tablet this sitting" lists every call made.
+- Leaving the lab, the Parent idle timeout, or going back to the tank releases the camera and mic, stops speech and clears transcripts and conversation memory.
+- The Parent idle timeout stays at three minutes. While the camera, mic or a voice is active the lab holds the session open for up to ten minutes after the last touch, then lets the timeout fire.
+- **Tablet** section: browser or kiosk host, secure context, camera and mic permission, speaker test tone, voice count, GPU, and live lux or "Unavailable".
+- **Cloud check** (in the Tablet section): one tap that speaks a line with the cloud voice, feeds that audio straight to transcription, compares what came back, and asks a fish for a reply. It needs no microphone or speaker, so a pass means any trouble in the conversation test is the mic or the room. Run it first on the tablet. It uses 3 of the day's calls.
+- **Who is taking part** (in the Tablet section): the adults from Family members, each with a box for the name the fish should use. If the chore list says "Dad", put "Jeremy" here before enrolling or scoring anything, because results are filed under these names.
+
+## 1. Voices
+
+1. Open **Voices**. Pick tablet or cloud. Play Benny and Play Pufferfish speak the same line ("Judy, did you hear that? I think someone just opened the fish food."), or any custom text. Cloud clips are loudness-matched to each other and cached, so replays cost nothing.
+2. Swap voices and the speed-and-pitch slider until each fish sounds right. Mark the engine to keep for each fish.
+3. **Blind round:** one adult stands across the kitchen. The lab plays a hidden, shuffled fish; the listener calls out who it was; the operator taps the answer. Ten plays per adult.
+4. **Ten in a row:** ten different lines per fish, back to back. Then each adult rates clarity, naturalness and personality from 1 to 5 and says whether it got annoying.
+
+**Targets.** Each adult names the fish correctly in at least 9 of 10 blind plays. The kept voice averages at least 4 for clarity and 3.5 for naturalness and personality. Neither adult calls it annoying after ten replies. If neither engine is enjoyable, stop here and revisit voices.
+
+## 2. Recognition
+
+1. **Enroll** each adult, with their own tap to consent: six captures (straight on, slightly left, right, chin up, chin down, one step back). Only the descriptors are kept; frames are never stored or sent.
+2. **Start recognition.** The preview shows face count, best match, similarity and time to a stable result. States are **No face**, **Unknown**, **Uncertain**, **Multiple people** and a name. A name needs a similarity over the match threshold and a clear margin over the other profile; both are sliders.
+3. Walk up fresh at least ten times per adult: side angles, glasses, backlight from the window, evening light, normal kitchen distances. Try both adults together at least four times. For unknowns, use a consenting adult who is not enrolled, or tick **Withhold** on one profile (at least six approaches).
+4. After each approach, tap who it really was. The lab scores one result per approach from the first stable answer: correct, wrong name, missed, unknown given a name, or correctly unknown.
+
+**Targets.** No confident wrong names at all: not one adult called the other, and no unknown visitor given a name. Correct name on at least 80% of single-adult approaches. Typical time to a stable result at most 2 seconds, worst at most 4. Both adults together always reads as "Multiple people". Average analysis time under 300 ms a frame with no slowdown of the tank afterwards. A single confident wrong name means keeping manual selection.
+
+## 3. Conversation
+
+1. **Converse with Benny** or **Converse with Pufferfish**. Pick who is speaking by hand. Hold **Talk**, speak, release. Typed input isolates microphone problems.
+2. Each turn shows what was heard, the reply, the voice used, and the time from releasing Talk to the first word, split into transcription, reply and voice.
+3. At least five exchanges per fish per adult. Ask both fish the same question. Try a follow-up, a correction, kitchen noise, and pressing Talk while the fish is still speaking (it cuts the fish off, so the mic never hears its own reply).
+4. **Memory test:** Jeremy tells Benny his pretend boat is called Pickle. Switch to Judy and ask Benny what her boat is called; he should say he doesn't know. Switch back to Jeremy and check Benny remembers. Repeat with Pufferfish. Memory is separate per person and per fish, lives only in the open lab session, and has a **Clear memory** button.
+5. Once recognition has passed on its own, turn on **Use recognized identity**. With one known face the lab uses that name. With no face, an unknown or uncertain face it asks who is speaking. With more than one face it asks and also pauses personal memory.
+
+**Targets.** Typical delay from releasing Talk to the first word at most 2.5 seconds, worst at most 5, over at least 20 turns. At least 9 in 10 turns understood without repeating. No memory mix-ups. Both adults agree the two fish read as different characters and would use it again. Cost at most 5 cents per ten turns.
+
+**Measured on a desktop browser on 2026-12-28** (home broadband, not the tablet): typed turns reached the first word in 1.5 to 2.2 seconds (reply 0.7 to 1.8 s, voice 0.5 s). A spoken turn with a simulated microphone took 3.6 seconds (transcription 1.3 s, reply 1.8 s, voice 0.5 s). The reply model's time varies the most. Expect the tablet over Wi-Fi to be a little slower.
+
+## What it costs
+
+| Item | List price | Per ten turns |
+| --- | --- | --- |
+| Cloud voice (Aura-2) | $0.030 per 1,000 characters | about 3.3 cents |
+| Transcription (Whisper) | $0.0005 per audio minute | under 0.1 cent |
+| Replies (Llama 3.3 70B) | $0.293 in, $2.253 out per million tokens | about 0.2 cent |
+
+- The Cloudflare account is on the free plan, which gives 10,000 Workers AI "neurons" a day and then returns errors until 00:00 UTC (4 pm Pacific in winter). Aura-2 costs about 2.7 neurons a character, so a day covers roughly 3,600 characters of cloud voice: around 33 short replies. The whole trial is about 13,000 neurons, so **run voices one day and conversation another**, or move to Workers Paid ($5 a month, where the whole trial costs a few cents).
+- The Results section shows an estimate of neurons used today and the running cost per ten turns.
+- Caps: 400 characters per spoken line, 20 seconds per recording, 600 characters per message, 12 exchanges of history, and **200 lab calls a UTC day**. The count is one row in the `app_settings` table, taken with a single atomic statement, so it holds across Worker restarts and across two devices. `FISH_TALK_DAILY_LIMIT` changes it. A conversation turn is up to three calls.
+
+## Data handling
+
+| Data | Where it goes | Kept |
+| --- | --- | --- |
+| Camera frames | Nowhere. Analysed in the browser. | Never |
+| Face descriptors | `localStorage` on the tablet | Until **Forget**, or 30 days |
+| Voice recordings | Worker → Cloudflare Workers AI (Whisper) | Not stored by the app |
+| What was said, and replies | Worker → Cloudflare Workers AI (reply model and voice) | Lab session only |
+| Scores, ratings, timings, notes | `localStorage` on the tablet, and one `app_settings` row in the household database | Until **Reset trial data** |
+
+The scorecard is saved with the household a few seconds after each change so the results of a trial run on the kitchen tablet can be read from any device: **Parent → Talking fish lab → Results → Show the saved results**. It holds tallies, ratings, timings and typed notes only. No transcript, recording, picture or face descriptor is ever in it; a test asserts that a turn record has no field that could hold words.
+
+No schema changes, no new tables, no persistent personal history. The lab uses two rows of the existing `app_settings` table (`fish_talk_usage`, `fish_talk_results`). Children are not enrolled: enrollment is offered only for members marked as adults.
+
+## To check on the actual tablet
+
+0. **Run the Cloud check first** (Tablet section). If it fails, nothing else about the cloud will work; the failing step says which service.
+1. **Which kiosk app shows the tank.** Chrome gives `speechSynthesis`; Fully Kiosk (a WebView) does not, and needs PLUS with "Enable JavaScript Interface", "Enable Webcam Access" and "Enable Microphone Access".
+2. Camera and mic permission prompts appear and stick in kiosk mode.
+3. Whether choosing a different tablet voice actually changes what is heard, and whether pitch and speed are honoured.
+4. Speaker loudness from across the kitchen, and whether a reply plays without a fresh tap. Pressing Talk or Send "primes" the player so a reply may start by itself; if the kiosk app still refuses, the lab falls back to playing the whole clip, which works but adds the clip's length to the delay. In Fully Kiosk, "Autoplay Videos" / "Autoplay Audio" in Web Content Settings is the switch to look for.
+5. The front camera's view from the tablet's usual spot, and backlight from windows.
+6. Analysis time per frame and heat after ten minutes of recognition (Snapdragon 695 class, 4 or 8 GB).
+7. Lux. Published specs list no ambient light sensor for the Tab A9+, so expect "Unavailable"; the lab logs camera brightness per approach instead.
+8. Reply delay over the home Wi-Fi.
+
+## Time
+
+Two sittings of 30 to 40 minutes: voices and daylight recognition, then evening recognition and conversation. Both adults are needed for the blind rounds, the two-person approaches and the memory test.
+
+## Deferred
+
+Continuous listening, automatic greetings, persistent personal histories, D1 changes, native Android work, and putting any of this in the tank itself.
+
+## How this was tested
+
+| Layer | What | How to run |
+| --- | --- | --- |
+| Worker logic | Routes with a stand-in AI binding: validation before any paid call, the daily limit, Workers AI and Claude reply paths, allowance errors, saved results. | `npm --workspace worker test` |
+| The daily cap | The limit's SQL run against real SQLite (D1 is SQLite): stops at the limit, restarts on a new UTC day, never over-counts with 25 calls at once. | same |
+| Page logic | Blind-round shuffling, loudness matching, WAV encoding, recognition decisions and approach scoring, memory isolation, who-is-speaking, targets, cost, the write-up, host detection. | `npm --workspace frontend test` |
+| Real cloud calls | Voice → transcription round trip (word-perfect), character and memory conversations, the cap counting in D1. | The **Cloud check** button, or the page itself against a local Worker |
+| The page, in a browser | Every section driven end to end on a desktop: cloud check, both voices, typed and spoken turns, the memory test, saved results, enrollment, match / unknown / uncertain / several / no face, approach scoring, the recognition hint, Stop all. | See below |
+
+Two aids make the page testable without the tablet's hardware:
+
+- **A pretend camera** (development builds only): add `?labCamera=<image url>` and optionally `&labCrop=x,y,w,h` (fractions of the image) to the address. A still image stands in for the camera, and changing the crop in the address bar "moves" it, so match, unknown, several-people and walk-away cases can all be staged. It is compiled out of production builds.
+- **A pretend microphone**: in the browser console, replace `navigator.mediaDevices.getUserMedia` with one that returns a Web Audio stream playing a known clip (the cloud voice saying a question works well), then hold Talk. The recording, WAV conversion and transcription all run for real.
+
+Local setup for that: `.claude/launch.json` has a `worker-lab-test` entry that runs the Worker with a throwaway PIN, and `frontend-lab-test` that serves the page on port 5180. Workers AI has no local emulation, so local calls are real and count against the allowance.
+
+What a desktop cannot show, and the tablet trial must: the real camera and microphone, kiosk permissions, speech synthesis on the tablet, speaker loudness, recognition accuracy on real faces (the pretend camera only proves the plumbing), frame time on the tablet's chip, and reply delay over the kitchen Wi-Fi.
+
+## Where it stands
+
+- Built: Worker routes under `/api/admin/fish-talk/` (`worker/src/fishTalk.ts`, `fishTalkStore.ts`), the lab under `frontend/src/components/fishtalk/`, unit tests for both, and the browser run described above.
+- Needs Jeremy: the trial on the tablet. No key or secret is needed.
+- Optional: `ANTHROPIC_API_KEY` as a Worker secret to compare Claude as the reply writer.
+
+Sources: [Workers AI pricing](https://developers.cloudflare.com/workers-ai/platform/pricing/), [Aura-2 on Workers AI](https://developers.cloudflare.com/workers-ai/models/aura-2-en/), [Aura-2 voices](https://developers.deepgram.com/docs/tts-models), [Whisper large v3 turbo](https://developers.cloudflare.com/workers-ai/models/whisper-large-v3-turbo/), [Fully Kiosk JavaScript interface](https://www.fully-kiosk.com/docs/en/api/javascript), [Fully web content settings](https://www.fully-kiosk.com/docs/en/configuration/web-content), [Human face descriptors](https://github.com/vladmandic/human/wiki/Embedding), [speech synthesis support](https://caniuse.com/speech-synthesis), [Galaxy Tab A9+ specs](https://m.gsmarena.com/samsung_galaxy_tab_a9+-12617.php).
