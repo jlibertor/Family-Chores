@@ -1,6 +1,6 @@
 # Talking fish on the kitchen tablet: test plan
 
-**Follows** `aquarium_ai_debug_page.md` · **Written** 2026-12-27, updated 2026-12-28 · **Status** built and checked on a desktop browser; the tablet trial is still to run (see "Where it stands" at the end)
+**Follows** `aquarium_ai_debug_page.md` · **Written** 2026-12-27, updated 2026-12-28 · **Status** deployed and checked on a desktop browser; the tablet trial is still to run (see "Where it stands" at the end)
 
 Jeremy asked for the plan and then for the build to follow it straight through, so this document is both: the decisions taken, the protocol for running the trial on the tablet, and the targets that turn the results into Proceed / Revise / Drop.
 
@@ -132,7 +132,8 @@ What a desktop cannot show, and the tablet trial must: the real camera and micro
 ## Where it stands
 
 - Built: Worker routes under `/api/admin/fish-talk/` (`worker/src/fishTalk.ts`, `fishTalkStore.ts`), the lab under `frontend/src/components/fishtalk/`, unit tests for both, and the browser run described above.
-- Needs Jeremy: the trial on the tablet. No key or secret is needed.
+- Deployed to production on 2026-12-28 (Worker and Pages). Checked afterwards without the PIN: the existing API answers as before, the lab's routes refuse a request with no PIN, and the site serves the lab, the face library and the three model files. The cloud calls were not run in production, because that needs the real parent PIN.
+- Needs Jeremy: the trial on the tablet, starting with the Cloud check. No key or secret is needed.
 - Optional: `ANTHROPIC_API_KEY` as a Worker secret to compare Claude as the reply writer.
 
 Sources: [Workers AI pricing](https://developers.cloudflare.com/workers-ai/platform/pricing/), [Aura-2 on Workers AI](https://developers.cloudflare.com/workers-ai/models/aura-2-en/), [Aura-2 voices](https://developers.deepgram.com/docs/tts-models), [Whisper large v3 turbo](https://developers.cloudflare.com/workers-ai/models/whisper-large-v3-turbo/), [Fully Kiosk JavaScript interface](https://www.fully-kiosk.com/docs/en/api/javascript), [Fully web content settings](https://www.fully-kiosk.com/docs/en/configuration/web-content), [Human face descriptors](https://github.com/vladmandic/human/wiki/Embedding), [speech synthesis support](https://caniuse.com/speech-synthesis), [Galaxy Tab A9+ specs](https://m.gsmarena.com/samsung_galaxy_tab_a9+-12617.php).
