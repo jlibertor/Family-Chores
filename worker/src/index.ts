@@ -4,6 +4,8 @@ import { getPeriscopeFallbackPng, periscopeFallbackMime } from "./periscopeFallb
 import { getTexterImagePng, isTexterImageMood, isTexterSpecies, type TexterSpecies } from "./fishTexters";
 import type { BennyImageMood } from "./bennyFish";
 import { nextHatchWindowTime } from "./eggWindow";
+import { FISH_TALK_PREFIX, handleFishTalkRequest, type FishTalkEnv } from "./fishTalk";
+import { createFishTalkStore } from "./fishTalkStore";
 import { isInsideHouseholdQuietHours } from "./workdayQuiet";
 import {
   eveningArtName,
@@ -38,7 +40,9 @@ import {
   type TurtleState,
 } from "./turtleCrossing";
 
-interface Env {
+// FishTalkEnv adds the Workers AI binding, the Anthropic key and the lab's
+// switches (Parent > Talking fish lab; see ./fishTalk.ts).
+interface Env extends FishTalkEnv {
   DB: D1Database;
   PARENT_PIN?: string;
   SMS_ENABLED?: string;
@@ -6675,6 +6679,14 @@ async function handleApiRequest(request: Request, env: Env, ctx: ExecutionContex
 
     if (url.pathname.startsWith("/api/admin/") && !requireParentPin(request, env)) {
       return unauthorized();
+    }
+
+    // Talking fish lab (voices, transcription, replies). PIN already checked.
+    if (url.pathname.startsWith(FISH_TALK_PREFIX)) {
+      const response = await handleFishTalkRequest(request, env, url.pathname, createFishTalkStore(env.DB));
+      const headers = new Headers(response.headers);
+      for (const [name, value] of Object.entries(corsHeaders)) headers.set(name, value);
+      return new Response(response.body, { status: response.status, headers });
     }
 
     if (request.method === "GET" && url.pathname === "/api/admin/members") {

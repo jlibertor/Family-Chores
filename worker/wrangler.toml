@@ -8,6 +8,13 @@ database_name = "family-chores"
 database_id = "db94d0ac-60c4-4c90-a9cf-b39c40da6b02"
 migrations_dir = "../database/migrations"
 
+# Workers AI, used only by the Parent "Talking fish lab" for the cloud voice
+# (Deepgram Aura-2), transcription (Whisper) and the fish's replies (Llama).
+# Billed in "neurons"; the free plan allows 10,000 a day and then returns
+# errors until 00:00 UTC.
+[ai]
+binding = "AI"
+
 [triggers]
 # Hourly housekeeping, plus a five-minute sweep across 01:00-04:59 UTC so eggs
 # hatch on their scheduled minute inside the 6-8pm household window in both
@@ -22,6 +29,15 @@ ALERTING_FROM_PHONE_NUMBER = "+13105934267"
 # Public base URL of this worker; Twilio fetches the BennyFish MMS images from
 # here. Unset/empty falls back to text-only hunger messages.
 PUBLIC_BASE_URL = "https://family-chores-api.jlibertor.workers.dev"
+# Parent "Talking fish lab": switches its paid routes on. Set to "false" to
+# turn the lab off without removing it. Nothing else is needed: replies come
+# from Workers AI. The lab stops at 200 paid calls a UTC day
+# (FISH_TALK_DAILY_LIMIT changes that).
+FISH_TALK_ENABLED = "true"
+# Optional: to compare Claude as the reply writer, add the secret
+# (wrangler secret put ANTHROPIC_API_KEY) and pick Claude on the lab page, or
+# set FISH_TALK_REPLY_PROVIDER = "claude" to make it the default.
+FISH_TALK_MODEL = "claude-haiku-5-5"
 
 # Configure the real parent PIN as a Cloudflare secret:
 # wrangler secret put PARENT_PIN
