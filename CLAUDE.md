@@ -18,7 +18,7 @@ npm workspaces (`frontend`, `worker`), TypeScript throughout, deployed on Cloudf
 | `frontend/public/sounds/fish/` | Tank sound clips, named `kebab-name-N.mp3`. |
 | `frontend/test/` | `node:test` unit tests (`*.test.mjs`) for the pure-logic modules. |
 | `worker/src/index.ts` | The whole Cloudflare Worker API, cron handlers and mood math (~6,900 lines). |
-| `worker/src/*.ts` | Small pure modules pulled out of `index.ts` (`eggWindow.ts`, `eveningEdition.ts`, `workdayQuiet.ts`, ...). `fishTalk.ts` and `fishTalkStore.ts` are the talking fish lab's routes (`/api/admin/fish-talk/`). |
+| `worker/src/*.ts` | Small pure modules pulled out of `index.ts` (`eggWindow.ts`, `eveningEdition.ts`, `workdayQuiet.ts`, ...). `fishTalk.ts` and `fishTalkStore.ts` are the talking fish lab's routes (`/api/admin/fish-talk/`); `fishTalkOpenAi.ts` is its optional OpenAI client. |
 | `worker/test/` | `node:test` unit tests for those modules. |
 | `worker/wrangler.toml` | Worker config: D1 binding `DB`, Workers AI binding `AI`, cron triggers, non-secret vars. |
 | `database/migrations/` | D1 SQL migrations, `NNNN_description.sql`, applied in order. |
@@ -71,7 +71,7 @@ npm run deploy:frontend   # wrangler pages deploy dist only (no build)
 ## Secrets and configuration
 
 - The Worker fails closed: without `PARENT_PIN`, every `/api/admin/*` route returns 401. All admin routes require the `X-Parent-Pin` header.
-- Local secrets live in `worker/.dev.vars` (git-ignored). Production secrets are Cloudflare Worker secrets (`PARENT_PIN`, Twilio credentials). Never read, print or commit these, and do not read `.wrangler/`.
+- Local secrets live in `worker/.dev.vars` (git-ignored). Production secrets are Cloudflare Worker secrets (`PARENT_PIN`, Twilio credentials, and optionally `OPENAI_API_KEY` for the talking fish lab). Never read, print or commit these, and do not read `.wrangler/`.
 - `deploy-prod.mjs` deploys with `--keep-vars` because `TWILIO_ACCOUNT_SID` is managed in the Cloudflare dashboard.
 - The frontend uses relative `/api` paths locally and `VITE_API_BASE_URL` in production builds.
 

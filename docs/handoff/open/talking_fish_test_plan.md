@@ -86,6 +86,28 @@ After the first trial Jeremy asked for the fish to respond to who is there inste
 
 **Not built.** Running in the tank itself: the tank has no PIN, so the cloud routes would need a different way to trust the tablet. Talking over the fish. Quiet hours.
 
+## OpenAI as a second cloud (added 2026-12-28)
+
+Jeremy has unused OpenAI API credit and asked whether the fish could run on it, after the Cloudflare allowance ran out on the first day. The Worker now has an OpenAI path for all three paid calls (`worker/src/fishTalkOpenAi.ts`). It is dormant until an `OPENAI_API_KEY` Worker secret exists.
+
+| Call | OpenAI model | How |
+| --- | --- | --- |
+| Hearing | `gpt-transcribe` | `POST /v1/audio/transcriptions`, the same WAV the page already sends |
+| Replies | `gpt-6-luna` | `POST /v1/chat/completions`, reasoning off, same character instructions |
+| Voice | `gpt-audio-1.5` | `POST /v1/chat/completions` with audio output: the model reads the line aloud |
+
+- **Why the voice is not OpenAI's text-to-speech endpoint.** Every model behind `/v1/audio/speech` (`tts-1`, `tts-1-hd`, `gpt-4o-mini-tts`) shuts down on 2027-01-06, nine days after this was built ([deprecations](https://developers.openai.com/api/docs/deprecations), read 2026-12-28). OpenAI's stated replacement is the Realtime API. The audio chat model is the route that is a plain request, survives the shutdown, and fits a Worker.
+- **The voice takes a written direction.** Each fish has a "How it should sound" box on the Voices tab (400 characters). The starting directions ask for small, high cartoon voices, from the first trial's note ("must be more cartoonish") and Jeremy's own Benny recording. This is the first voice in the lab that can be told how to act, which is what the Cloudflare voices could not do.
+- **It is a model reading a line, so it can stray.** OpenAI says speech made this way "may not match your text word for word". The Worker returns the words actually spoken with each clip, and the Voices tab shows a warning when they differ from the line.
+- **Once the key exists, everything defaults to OpenAI.** Adding the key is how the household says "use this". Hearing and replies switch on the Worker; the Conversation tab has "Speech heard by" and "Replies written by" choices to switch either back to Cloudflare, and `FISH_TALK_REPLY_PROVIDER` / `FISH_TALK_TRANSCRIPTION` set the default. The voice is chosen per fish on the Voices tab (Tablet, Cloudflare or OpenAI) and kept on each device, so the first time a device sees that OpenAI is set up it moves the fish that were on the Cloudflare voice to their OpenAI voice, once, and says so. The Cloudflare settings (helena and draco at 1.32) are kept for switching back.
+- **Where the data goes changes with it.** With OpenAI chosen, the recording of what was said, the conversation text and the line to speak go to OpenAI instead of Cloudflare. Camera pictures and face data still never leave the tablet.
+- **The OpenAI voice arrives whole.** The Cloudflare voice is played while it downloads; the OpenAI clip is fetched complete and then played, so the first word of a reply comes later by however long the clip takes to generate. Streaming it (the model can stream raw audio) is the next step if the delay is too long in the trial.
+- **The same daily cap applies** (200 lab calls a UTC day), and OpenAI use is shown apart from Workers AI neurons in the Results write-up.
+- **Models can be renamed without code**: `FISH_TALK_OPENAI_VOICE_MODEL`, `FISH_TALK_OPENAI_TRANSCRIPTION_MODEL`, `FISH_TALK_OPENAI_REPLY_MODEL`. OpenAI retired or renamed most of its audio models during 2026, so this will be needed again.
+- **Not built: a live speech-to-speech session.** OpenAI's own recommendation for a new talking app is GPT-Live over WebRTC, where the browser streams the microphone and the model listens and answers by itself. That would replace hearing, replies and voice with one connection and should cut the delay sharply, but it is a different design from this lab's three measured steps, so it is left as a possible next experiment.
+
+List prices on 2026-12-28: `gpt-transcribe` $0.0045 per audio minute; `gpt-6-luna` $0.10 in and $0.50 out per million tokens; `gpt-audio-1.5` $2.50 in and $10 out per million text tokens, $32 in and $64 out per million audio tokens. The cost of a spoken line depends on how many audio tokens a second of speech takes, which is not yet measured here; the lab prices each clip from the token counts OpenAI returns, so the Results tab will show the real figure after the first few lines.
+
 ## What it costs
 
 | Item | List price | Per ten turns |
@@ -161,5 +183,6 @@ What a desktop cannot show, and the tablet trial must: the real camera and micro
 - Deployed to production on 2026-12-28 (Worker and Pages). Checked afterwards without the PIN: the existing API answers as before, the lab's routes refuse a request with no PIN, and the site serves the lab, the face library and the three model files. The cloud calls were not run in production, because that needs the real parent PIN.
 - Needs Jeremy: the trial on the tablet, starting with the Cloud check. No key or secret is needed.
 - Optional: `ANTHROPIC_API_KEY` as a Worker secret to compare Claude as the reply writer.
+- OpenAI path: built and unit-tested against stand-ins for OpenAI's API on 2026-12-28, from its documentation. **Not yet run against OpenAI itself**, because no key was available when it was built. Needs Jeremy: `npx wrangler secret put OPENAI_API_KEY --config worker/wrangler.toml` for production, and the same key as an `OPENAI_API_KEY=` line in `worker/.dev.vars` for local testing. The first real run is the Cloud check on the Tablet tab; if a request shape or model name is off, the error shown there carries OpenAI's own reason.
 
 Sources: [Workers AI pricing](https://developers.cloudflare.com/workers-ai/platform/pricing/), [Aura-2 on Workers AI](https://developers.cloudflare.com/workers-ai/models/aura-2-en/), [Aura-2 voices](https://developers.deepgram.com/docs/tts-models), [Whisper large v3 turbo](https://developers.cloudflare.com/workers-ai/models/whisper-large-v3-turbo/), [Fully Kiosk JavaScript interface](https://www.fully-kiosk.com/docs/en/api/javascript), [Fully web content settings](https://www.fully-kiosk.com/docs/en/configuration/web-content), [Human face descriptors](https://github.com/vladmandic/human/wiki/Embedding), [speech synthesis support](https://caniuse.com/speech-synthesis), [Galaxy Tab A9+ specs](https://m.gsmarena.com/samsung_galaxy_tab_a9+-12617.php).

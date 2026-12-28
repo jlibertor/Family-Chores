@@ -46,7 +46,7 @@ A Parent-only debug page (**Parent → Talking fish lab**) for a trial on the ki
 
 - The page (`frontend/src/components/fishtalk/`) is loaded only when a parent opens it, so its face library stays out of the tank's bundle.
 - Face recognition runs entirely in the browser. No camera frame, and no number taken from one, is sent to the Worker. Face descriptors are kept in the tablet's `localStorage`.
-- The Worker routes are under `/api/admin/fish-talk/` (`worker/src/fishTalk.ts`), so the parent PIN gate covers them: `status`, `speak` (cloud voice), `transcribe`, `reply` and `results`. The three that cost money go through the Workers AI binding `AI` and stop at 200 calls a UTC day.
+- The Worker routes are under `/api/admin/fish-talk/` (`worker/src/fishTalk.ts`), so the parent PIN gate covers them: `status`, `speak` (cloud voice), `transcribe`, `reply` and `results`. The three that cost money go through the Workers AI binding `AI`, or through OpenAI once an `OPENAI_API_KEY` Worker secret exists (`worker/src/fishTalkOpenAi.ts`), and stop at 200 calls a UTC day either way.
 - It adds no tables. Two rows of the existing `app_settings` table hold the day's call count (`fish_talk_usage`) and the trial's scorecard (`fish_talk_results`), which contains scores, timings and notes but never what was said.
 - Recognition is only a hint for the lab's own conversation test. It never unlocks Parent, selects a chore recipient or changes household records.
 
@@ -55,7 +55,7 @@ A Parent-only debug page (**Parent → Talking fish lab**) for a trial on the ki
 - Cloudflare Pages hosts the static frontend.
 - A Cloudflare Worker serves the API.
 - D1 stores household data.
-- Workers AI (the `AI` binding) serves the talking fish lab's voice, transcription and replies. It needs no key; the account's free daily allowance applies.
+- Workers AI (the `AI` binding) serves the talking fish lab's voice, transcription and replies. It needs no key; the account's free daily allowance applies. With an optional `OPENAI_API_KEY` secret the lab can use OpenAI for all three instead.
 - Secrets belong in Worker secrets or local `.dev.vars`, never committed files.
 
 This remains a single-household hobby app. Multi-tenant identity, OAuth, personal-device sessions, and enterprise infrastructure are explicit non-goals.
