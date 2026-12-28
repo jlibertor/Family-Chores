@@ -8,12 +8,15 @@ import {
   forget,
   phaseLabels,
   remember,
+  rememberInTank,
   remembered,
+  rememberedByTank,
+  tankExchangeCount,
   type ConversationPhase,
   type Memory,
 } from './conversation.ts'
-import { describeVoice, fishIds, fishNames, type FishId } from './fishVoices.ts'
-import { addressedFish, everyone, greetingFor } from './handsFree.ts'
+import { describeVoice, fishIds, fishKinds, fishNames, nextFish, type FishId } from './fishVoices.ts'
+import { everyone, greetingFor, whoAnswers } from './handsFree.ts'
 import type { TurnOutcome } from './handsFreeController'
 import { HandsFreePanel } from './HandsFreePanel'
 import type { ReplyProviderId, TranscriptionProviderId } from './labApi'
@@ -69,6 +72,8 @@ export function ConversationSection({ lab }: { lab: LabShared }) {
   const turnRef = useRef(0)
   const lineIdRef = useRef(0)
   const greetingCountRef = useRef(0)
+  // Whoever spoke last, so that hands-free the characters take turns.
+  const lastSpokeRef = useRef<FishId | null>(null)
   const [handsFree, setHandsFree] = useState(false)
   const turnCountRef = useRef(lab.log.turns.length)
 
@@ -180,15 +185,26 @@ export function ConversationSection({ lab }: { lab: LabShared }) {
       }
       if (turn !== turnRef.current) return 'failed'
 
-      // Hands-free: the fish that was named answers; otherwise whichever is chosen above.
-      const turnFish: FishId = auto ? (addressedFish(heard) ?? fish) : fish
+      // Hands-free: a character that is named answers; otherwise they take turns. By hand: the one chosen above.
+      const turnFish: FishId = auto ? whoAnswers(heard, lastSpokeRef.current) : fish
       if (turnFish !== fish) setFish(turnFish)
 
       setPhase('thinking')
       // In company nothing personal is used or kept. Hands-free still keeps a short
       // thread of the group's own talk, apart from anyone's memory, so follow-ups make sense.
       const memoryKey = choice.memoryPaused ? (auto ? everyone : null) : choice.speaker
-      const history = memoryKey ? remembered(memory, memoryKey, turnFish) : []
+      // Hands-free the characters share one thread per person, each reply marked with who gave it, so a
+      // follow-up answered by a different one still makes sense. By hand each keeps its own memory.
+      const history = !memoryKey ? [] : auto ? rememberedByTank(memory, memoryKey) : remembered(memory, memoryKey, turnFish)
+      const keep = (reply: string) => {
+        lastSpokeRef.current = turnFish
+        if (!memoryKey || !reply) return
+        setMemory((current) =>
+          auto
+            ? rememberInTank(current, memoryKey, turnFish, { heard, reply }, memoryKey === everyone ? 6 : undefined)
+            : remember(current, memoryKey, turnFish, { heard, reply }),
+        )
+      }
 
       if (answersDirectly(turnFish)) {
         // One streamed call: the OpenAI voice writes the reply and says it, and is heard while it does.
@@ -261,9 +277,7 @@ export function ConversationSection({ lab }: { lab: LabShared }) {
         )
         const said = outcome.spoken ?? ''
         if (said) setLines((current) => current.map((entry) => (entry.id === lineId ? { ...entry, reply: said } : entry)))
-        if (memoryKey && said) {
-          setMemory((current) => remember(current, memoryKey, turnFish, { heard, reply: said }, memoryKey === everyone ? 6 : undefined))
-        }
+        keep(said)
         const used = spokenUsage(outcome)
         if (used) {
           updateLog((log) => {
@@ -294,11 +308,7 @@ export function ConversationSection({ lab }: { lab: LabShared }) {
       updateLog((log) =>
         addUsage(log, day, { replyCalls: 1, inputTokens: answer.usage.inputTokens, outputTokens: answer.usage.outputTokens }),
       )
-      if (memoryKey) {
-        setMemory((current) =>
-          remember(current, memoryKey, turnFish, { heard, reply: answer.reply }, memoryKey === everyone ? 6 : undefined),
-        )
-      }
+      keep(answer.reply)
 
       const settings = lab.voices[turnFish]
       const lineId = (lineIdRef.current += 1)
@@ -392,6 +402,8 @@ export function ConversationSection({ lab }: { lab: LabShared }) {
     abortRef.current = abort
     const text = greetingFor(name, new Date().getHours(), greetingCountRef.current)
     greetingCountRef.current += 1
+    // Benny has had his say, so the first unnamed sentence after a hello goes to the next character.
+    lastSpokeRef.current = 'benny'
     const settings = lab.voices.benny
     const lineId = (lineIdRef.current += 1)
     setLines((current) =>
@@ -525,7 +537,7 @@ export function ConversationSection({ lab }: { lab: LabShared }) {
 
       <section className="panel">
         <h2>Who is talking to whom</h2>
-        <div className="ft-row" role="group" aria-label="Fish">
+        <div className="ft-row ft-cast" role="group" aria-label="Character">
           {fishIds.map((id) => (
             <button
               key={id}
@@ -537,7 +549,8 @@ export function ConversationSection({ lab }: { lab: LabShared }) {
                 setFish(id)
               }}
             >
-              Converse with {fishNames[id]}
+              {fishNames[id]}
+              <small>{fishKinds[id]}</small>
             </button>
           ))}
         </div>
@@ -682,10 +695,10 @@ export function ConversationSection({ lab }: { lab: LabShared }) {
             className="secondary-action"
             onClick={() => {
               halt()
-              setFish(fish === 'benny' ? 'pufferfish' : 'benny')
+              setFish(nextFish(fish))
             }}
           >
-            Switch fish
+            Next character
           </button>
           <button type="button" className="danger-action" onClick={endConversation}>
             End conversation
@@ -755,19 +768,30 @@ export function ConversationSection({ lab }: { lab: LabShared }) {
       <section className="panel">
         <h2>Memory</h2>
         <p className="ft-muted">
-          Each fish keeps a separate memory for each person. Try it: one adult tells Benny a made-up fact (a pretend boat called
-          Pickle). Switch the speaker and ask Benny what their boat is called; he should say he doesn't know. Switch back and
-          check he remembers.
+          Each character keeps a separate memory for each person. Try it: one adult tells Benny a made-up fact (a pretend boat
+          called Pickle). Switch the speaker and ask Benny what their boat is called; he should say he doesn't know. Switch back
+          and check he remembers. Hands-free is different: the characters take turns, so they share one short thread per person.
         </p>
         <ul className="ft-list">
           {fishIds.flatMap((id) =>
-            people.map((name) => (
-              <li key={`${id}-${name}`}>
-                {fishNames[id]} and {name}: {exchangeCount(memory, name, id)} exchange
-                {exchangeCount(memory, name, id) === 1 ? '' : 's'} remembered
-              </li>
-            )),
+            people
+              .filter((name) => exchangeCount(memory, name, id) > 0)
+              .map((name) => (
+                <li key={`${id}-${name}`}>
+                  {fishNames[id]} and {name}: {exchangeCount(memory, name, id)} exchange
+                  {exchangeCount(memory, name, id) === 1 ? '' : 's'} remembered
+                </li>
+              )),
           )}
+          {[...people, everyone]
+            .filter((name) => tankExchangeCount(memory, name) > 0)
+            .map((name) => (
+              <li key={`tank-${name}`}>
+                The whole tank and {name === everyone ? 'a group' : name}, hands-free: {tankExchangeCount(memory, name)} exchange
+                {tankExchangeCount(memory, name) === 1 ? '' : 's'} in the thread
+              </li>
+            ))}
+          {Object.keys(memory).length === 0 && <li>Nothing remembered yet.</li>}
         </ul>
         <div className="ft-row">
           <button type="button" className="secondary-action" onClick={() => setMemory((current) => forget(current, preview.speaker, fish))} disabled={!preview.speaker}>

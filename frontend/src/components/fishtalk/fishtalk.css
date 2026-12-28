@@ -150,6 +150,26 @@
   grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
 }
 
+/* What a character is, beside its name. */
+.ft-kind {
+  color: var(--muted);
+  font-size: 0.6em;
+  font-weight: 400;
+}
+
+/* The characters to converse with, three to a row: name on top, what it is underneath. */
+.ft-row.ft-cast {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.ft-cast button small {
+  display: block;
+  font-size: 0.72em;
+  font-weight: 400;
+  opacity: 0.85;
+}
+
 /* One fish's controls can be much taller than the other's: keep the short one at the top, unstretched. */
 .ft-two > .panel {
   align-content: start;

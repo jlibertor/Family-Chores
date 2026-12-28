@@ -118,7 +118,8 @@ export function HandsFreePanel({
       <p className="ft-muted">
         No Talk button. The fish react only when the camera recognises an enrolled adult
         {enrolled.length > 0 ? ` (${enrolled.map((profile) => profile.name).join(', ')})` : ''}: Benny says hello if they linger, and
-        either fish answers what they say while they face the tablet. Say a fish's name to choose which one answers.
+        the characters take turns answering what they say while they face the tablet. Say a name (Benny, Pufferfish, Gus,
+        Sheldon, Crab or Jellyfish) to choose who answers.
       </p>
       <p className="ft-note">
         While this runs the camera stays on, and the microphone is open whenever an enrolled adult is in view. Sound leaves the

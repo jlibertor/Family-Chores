@@ -7,7 +7,7 @@
 // was spoken to. Pure: no camera, no microphone, no clock of its own.
 // (docs/handoff/open/talking_fish_test_plan.md)
 
-import type { FishId } from './fishVoices'
+import { fishIds, nextFish, type FishId } from './fishVoices.ts'
 import type { FaceObservation, MatchThresholds } from './recognition'
 
 /** A face with the head angles the face library measured, in degrees. Null when it could not. */
@@ -236,15 +236,37 @@ export function judgeUtterance(
 
 // ------------------------------------------------------------------- the fish
 
-/** The fish named in what was said, or null. With both named, the first one. */
+/**
+ * How each character's name is heard. Transcription spells a name several
+ * ways ("Bennie", "jelly fish", "Shelton"), so each takes the likely ones.
+ */
+const calledBy: Record<FishId, RegExp> = {
+  benny: /\bbenn(?:y|ie)\b/,
+  pufferfish: /\bpuffer\s?fish\b|\bpuffer\b|\bpuffy\b/,
+  gus: /\bguss?\b/,
+  sheldon: /\bshel(?:don|ton|den)\b/,
+  crab: /\bcrab(?:by)?\b/,
+  jellyfish: /\bjelly\s?fish\b|\bjell(?:y|ie)\b/,
+}
+
+/** The character named in what was said, or null. With several named, the first one. */
 export function addressedFish(text: string): FishId | null {
   const lower = text.toLowerCase()
-  const benny = lower.search(/\bbenn(?:y|ie)\b/)
-  const puffer = lower.search(/\bpuffer\s?fish\b|\bpuffer\b|\bpuffy\b/)
-  if (benny < 0 && puffer < 0) return null
-  if (benny < 0) return 'pufferfish'
-  if (puffer < 0) return 'benny'
-  return benny < puffer ? 'benny' : 'pufferfish'
+  let first: { fish: FishId; at: number } | null = null
+  for (const fish of fishIds) {
+    const at = lower.search(calledBy[fish])
+    if (at >= 0 && (first === null || at < first.at)) first = { fish, at }
+  }
+  return first?.fish ?? null
+}
+
+/**
+ * Who answers a hands-free sentence. A character that is named answers.
+ * Otherwise they take turns: the one after whoever spoke last, going round
+ * the tank (Jeremy, 2026-12-28).
+ */
+export function whoAnswers(heard: string, lastSpoke: FishId | null): FishId {
+  return addressedFish(heard) ?? nextFish(lastSpoke)
 }
 
 /** The label the conversation keeps group talk under, apart from anyone's own memory. */

@@ -92,13 +92,13 @@ test('each cloud engine is asked for its own voice, and only OpenAI gets a direc
 })
 
 test('when OpenAI first appears, fish on the Cloudflare voice move to OpenAI and a tablet-voice fish stays put', () => {
-  const settings = {
-    benny: defaultVoiceSettings.benny,
-    pufferfish: { ...defaultVoiceSettings.pufferfish, engine: 'tablet' },
-  }
+  const settings = { ...defaultVoiceSettings, pufferfish: { ...defaultVoiceSettings.pufferfish, engine: 'tablet' } }
   const adopted = adoptOpenAiVoices(settings)
   assert.equal(adopted.benny.engine, 'openai')
   assert.equal(adopted.pufferfish.engine, 'tablet')
+  for (const fish of ['gus', 'sheldon', 'crab', 'jellyfish']) assert.equal(adopted[fish].engine, 'openai', fish)
+  // Settings from before the later characters existed do not trip it up.
+  assert.equal(adoptOpenAiVoices({ benny: defaultVoiceSettings.benny }).benny.engine, 'openai')
   // Nothing else about a fish changes, so going back to Cloudflare finds helena at 1.32 as before.
   assert.deepEqual(adopted.benny.cloud, defaultVoiceSettings.benny.cloud)
   assert.deepEqual(adopted.benny.openai, defaultVoiceSettings.benny.openai)

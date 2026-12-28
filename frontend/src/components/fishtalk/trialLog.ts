@@ -7,7 +7,7 @@
 // (docs/handoff/open/talking_fish_test_plan.md)
 
 import type { BlindTally, FishId, VoiceEngine, VoiceRating } from './fishVoices'
-import { emptyVoiceRating, fishIds, fishNames, ratingScales } from './fishVoices.ts'
+import { blindPlays, emptyVoiceRating, fishIds, fishNames, forEachFish, ratingScales } from './fishVoices.ts'
 import type { ApproachRecord } from './recognition'
 import { median, summarizeApproaches } from './recognition.ts'
 
@@ -80,7 +80,7 @@ export const emptyDayUsage = (): DayUsage => ({
 })
 
 export type ChatRating = {
-  /** Do the two fish read as different characters? */
+  /** Do the fish read as different characters? */
   distinct: boolean | null
   /** Would you do this again? 1..5 */
   again: number | null
@@ -116,7 +116,7 @@ export const emptyTrialLog = (startedAt: string): TrialLog => ({
   approaches: [],
   frames: { count: 0, totalMs: 0, worstMs: 0 },
   turns: [],
-  memoryTest: { benny: null, pufferfish: null },
+  memoryTest: forEachFish(() => null),
   chat: {},
   usage: {},
   verdicts: { voices: null, recognition: null, conversation: null },
@@ -168,7 +168,8 @@ export function ratingFor(log: TrialLog, listener: string, fish: FishId): VoiceR
 }
 
 export function setRating(log: TrialLog, listener: string, fish: FishId, change: Partial<VoiceRating>): TrialLog {
-  const forListener = log.ratings[listener] ?? { benny: emptyVoiceRating(), pufferfish: emptyVoiceRating() }
+  // Ratings saved when there were two fish have no entry for the later characters.
+  const forListener = { ...forEachFish(emptyVoiceRating), ...log.ratings[listener] }
   return {
     ...log,
     ratings: { ...log.ratings, [listener]: { ...forListener, [fish]: { ...forListener[fish], ...change } } },
@@ -344,7 +345,8 @@ const percent = (ratio: number) => `${Math.round(ratio * 100)}%`
 const mean = (values: readonly number[]) => (values.length > 0 ? values.reduce((a, b) => a + b, 0) / values.length : null)
 
 export const targets = {
-  blindPlays: 10,
+  /** Two plays of each character. */
+  blindPlays,
   blindCorrect: 0.9,
   clarity: 4,
   naturalness: 3.5,
@@ -357,6 +359,8 @@ export const targets = {
   delayWorstMs: 5000,
   turns: 20,
   understood: 0.9,
+  /** How many characters the made-up-fact test has to pass on. */
+  memoryCharacters: 2,
   dollarsPerTenTurns: 0.05,
 } as const
 
@@ -369,7 +373,7 @@ export function voiceChecks(log: TrialLog, listeners: readonly string[]): Target
     checks.push({
       label: `${listener} names the fish blind`,
       value: plays > 0 ? `${tally.correct} of ${plays}` : 'not tried',
-      target: `at least 9 of ${targets.blindPlays}`,
+      target: `at least ${Math.ceil(targets.blindCorrect * targets.blindPlays)} of ${targets.blindPlays}`,
       pass: plays >= targets.blindPlays ? tally.correct / plays >= targets.blindCorrect : null,
     })
   }
@@ -451,6 +455,7 @@ export function conversationChecks(log: TrialLog, reply: ReplyPrice | null): Tar
   const understood = voiceTurns.length > 0 ? 1 - voiceTurns.filter((turn) => turn.misheard).length / voiceTurns.length : null
   const tenTurns = costPerTenTurns(log.turns, reply)
   const memory = fishIds.map((fish) => log.memoryTest[fish])
+  const memoryRun = fishIds.filter((fish) => log.memoryTest[fish])
   return [
     {
       label: 'Turns tried',
@@ -478,9 +483,14 @@ export function conversationChecks(log: TrialLog, reply: ReplyPrice | null): Tar
     },
     {
       label: 'Memory test',
-      value: fishIds.map((fish) => `${fishNames[fish]} ${log.memoryTest[fish] ?? 'not run'}`).join(', '),
-      target: 'no mix-ups',
-      pass: memory.some((result) => result === 'mixup') ? false : memory.every((result) => result === 'pass') ? true : null,
+      value: memoryRun.length > 0 ? memoryRun.map((fish) => `${fishNames[fish]} ${log.memoryTest[fish]}`).join(', ') : 'not run',
+      target: `no mix-ups, on at least ${targets.memoryCharacters} characters`,
+      // Keeping people apart is the same code for every character, so two that pass are the evidence; one mix-up fails it.
+      pass: memory.some((result) => result === 'mixup')
+        ? false
+        : memory.filter((result) => result === 'pass').length >= targets.memoryCharacters
+          ? true
+          : null,
     },
     {
       label: 'Cost per ten turns',

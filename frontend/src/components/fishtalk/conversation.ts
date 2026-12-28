@@ -9,9 +9,13 @@
 import type { FishId } from './fishVoices'
 import type { FrameState } from './recognition'
 
-export type Turn = { role: 'user' | 'fish'; text: string }
+/** `by` names the character that spoke a "fish" turn, where several share one thread. */
+export type Turn = { role: 'user' | 'fish'; text: string; by?: FishId }
 
-/** Remembered turns, separate for every person-and-fish pair. */
+/**
+ * Remembered turns, separate for every person-and-fish pair. Hands-free mode
+ * also keeps one thread per person for the whole tank (see `rememberInTank`).
+ */
 export type Memory = Record<string, Turn[]>
 
 /** Twelve exchanges: what the Worker accepts with one message. */
@@ -47,12 +51,58 @@ export function remember(
   return { ...memory, [key]: turns.slice(-limit) }
 }
 
-/** Forgets one pair, everything about one person, or (with no speaker) everything. */
+// ---------------------------------------------------------------- the tank
+
+// Hands-free, the characters take turns, so a follow-up ("why?") is often
+// answered by a different one from whoever spoke last. What one person has
+// said to the tank in a sitting is therefore kept as a single thread that
+// every character can read, each reply marked with who gave it. It is still
+// one thread per person: nobody else's talk is in it.
+
+const tankKey = (speaker: string) => `${speaker.trim().toLowerCase()}|*`
+
+/** Fewer exchanges than a pair keeps: this is for following a conversation, not for remembering facts. */
+export const tankTurnLimit = 12
+
+/** What this person has said to the tank hands-free, and which character answered each time. */
+export function rememberedByTank(memory: Memory, speaker: string | null): Turn[] {
+  if (!speaker?.trim()) return []
+  return memory[tankKey(speaker)] ?? []
+}
+
+/** Adds one hands-free exchange to this person's thread with the whole tank. */
+export function rememberInTank(
+  memory: Memory,
+  speaker: string | null,
+  fish: FishId,
+  exchange: { heard: string; reply: string },
+  limit = tankTurnLimit,
+): Memory {
+  if (!speaker?.trim()) return memory
+  const key = tankKey(speaker)
+  const turns: Turn[] = [
+    ...(memory[key] ?? []),
+    { role: 'user', text: exchange.heard },
+    { role: 'fish', text: exchange.reply, by: fish },
+  ]
+  return { ...memory, [key]: turns.slice(-limit) }
+}
+
+/** Exchanges in this person's thread with the whole tank. */
+export const tankExchangeCount = (memory: Memory, speaker: string | null) => Math.floor(rememberedByTank(memory, speaker).length / 2)
+
+/**
+ * Forgets one pair, everything about one person, or (with no speaker)
+ * everything. Forgetting a pair also drops that person's thread with the
+ * tank, since the fish's replies are in it.
+ */
 export function forget(memory: Memory, speaker?: string | null, fish?: FishId): Memory {
   if (!speaker?.trim()) return {}
   const prefix = `${speaker.trim().toLowerCase()}|`
   return Object.fromEntries(
-    Object.entries(memory).filter(([key]) => (fish ? key !== pairKey(speaker, fish) : !key.startsWith(prefix))),
+    Object.entries(memory).filter(([key]) =>
+      fish ? key !== pairKey(speaker, fish) && key !== tankKey(speaker) : !key.startsWith(prefix),
+    ),
   )
 }
 

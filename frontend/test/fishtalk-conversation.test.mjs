@@ -8,7 +8,11 @@ import {
   memoryTurnLimit,
   recognitionStaleMs,
   remember,
+  rememberInTank,
   remembered,
+  rememberedByTank,
+  tankExchangeCount,
+  tankTurnLimit,
 } from '../src/components/fishtalk/conversation.ts'
 
 const pickle = { heard: 'My pretend boat is called Pickle.', reply: 'Pickle! Great name.' }
@@ -137,4 +141,67 @@ test('a stale or missing recognition answer is not trusted', () => {
   assert.equal(chooseSpeaker({ useRecognition: true, manual: null, recognition: null, now }).source, 'ask')
   // A "match" with no name attached is not a match.
   assert.equal(chooseSpeaker({ useRecognition: true, manual: null, recognition: fresh('match', null), now }).source, 'ask')
+})
+
+// ---------------------------------------------------------------- the tank
+
+test('hands-free, one person has a single thread with the whole tank, each reply marked with who gave it', () => {
+  let memory = {}
+  memory = rememberInTank(memory, 'Jeremy', 'benny', { heard: 'What is your favourite food?', reply: 'Flakes!' })
+  memory = rememberInTank(memory, 'Jeremy', 'gus', { heard: 'Why?', reply: 'They arrive on time.' })
+  assert.deepEqual(rememberedByTank(memory, 'Jeremy'), [
+    { role: 'user', text: 'What is your favourite food?' },
+    { role: 'fish', text: 'Flakes!', by: 'benny' },
+    { role: 'user', text: 'Why?' },
+    { role: 'fish', text: 'They arrive on time.', by: 'gus' },
+  ])
+  assert.equal(tankExchangeCount(memory, 'Jeremy'), 2)
+  assert.equal(tankExchangeCount(memory, ' jeremy '), 2, 'the name is matched as loosely as a pair is')
+
+  // It is still one person's thread: nobody else's is touched or readable.
+  assert.deepEqual(rememberedByTank(memory, 'Judy'), [])
+  assert.equal(tankExchangeCount(memory, 'Judy'), 0)
+  // And it is apart from what each character remembers by hand.
+  assert.deepEqual(remembered(memory, 'Jeremy', 'benny'), [])
+  assert.equal(exchangeCount(memory, 'Jeremy', 'gus'), 0)
+
+  // A nameless speaker has no thread.
+  assert.equal(rememberInTank(memory, null, 'benny', pickle), memory)
+  assert.equal(rememberInTank(memory, '  ', 'benny', pickle), memory)
+  assert.deepEqual(rememberedByTank(memory, null), [])
+})
+
+test('the tank thread stays short, and can be kept shorter for a group', () => {
+  let memory = {}
+  for (let index = 0; index < 20; index += 1) {
+    memory = rememberInTank(memory, 'Jeremy', index % 2 === 0 ? 'crab' : 'jellyfish', { heard: `said ${index}`, reply: `reply ${index}` })
+  }
+  const thread = rememberedByTank(memory, 'Jeremy')
+  assert.equal(thread.length, tankTurnLimit)
+  assert.equal(thread[0].role, 'user', 'it still opens with the person')
+  assert.equal(thread.at(-1).text, 'reply 19')
+  assert.ok(tankTurnLimit < memoryTurnLimit)
+
+  let group = {}
+  for (let index = 0; index < 9; index += 1) group = rememberInTank(group, '(everyone)', 'benny', { heard: `h${index}`, reply: `r${index}` }, 6)
+  assert.equal(rememberedByTank(group, '(everyone)').length, 6)
+})
+
+test("forgetting one character's memory of a person also drops that person's tank thread", () => {
+  let memory = {}
+  memory = remember(memory, 'Jeremy', 'benny', pickle)
+  memory = remember(memory, 'Jeremy', 'gus', pickle)
+  memory = rememberInTank(memory, 'Jeremy', 'benny', pickle)
+  memory = rememberInTank(memory, 'Judy', 'crab', pickle)
+
+  const cleared = forget(memory, 'Jeremy', 'benny')
+  assert.equal(exchangeCount(cleared, 'Jeremy', 'benny'), 0)
+  assert.equal(tankExchangeCount(cleared, 'Jeremy'), 0, "Benny's replies were in it")
+  assert.equal(exchangeCount(cleared, 'Jeremy', 'gus'), 1, 'what Gus remembers is left alone')
+  assert.equal(tankExchangeCount(cleared, 'Judy'), 1)
+
+  const person = forget(memory, 'Jeremy')
+  assert.equal(exchangeCount(person, 'Jeremy', 'gus'), 0)
+  assert.equal(tankExchangeCount(person, 'Jeremy'), 0)
+  assert.equal(tankExchangeCount(person, 'Judy'), 1)
 })

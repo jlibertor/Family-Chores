@@ -170,21 +170,26 @@ test('voice targets: nine of ten blind, good ratings from both adults, nobody an
   const people = ['Jeremy', 'Judy']
   assert.ok(voiceChecks(log, people).every((check) => check.pass === null), 'no data is not a failure')
 
+  // A round is two plays of each of the six characters: eleven of the twelve right meets nine in ten.
+  const cast = ['benny', 'pufferfish', 'gus', 'sheldon', 'crab', 'jellyfish']
   let tally = emptyBlindTally()
-  for (let play = 0; play < 10; play += 1) {
-    const actual = play % 2 === 0 ? 'benny' : 'pufferfish'
+  for (let play = 0; play < 12; play += 1) {
+    const actual = cast[play % 6]
     tally = recordBlindPlay(tally, actual, play === 0 ? 'pufferfish' : actual)
   }
   log = { ...log, blind: { Jeremy: tally } }
-  assert.equal(byLabel(voiceChecks(log, people), 'Jeremy names').pass, true)
+  const named = byLabel(voiceChecks(log, people), 'Jeremy names')
+  assert.equal(named.pass, true)
+  assert.equal(named.value, '11 of 12')
+  assert.equal(named.target, 'at least 11 of 12')
   assert.equal(byLabel(voiceChecks(log, people), 'Judy names').pass, null)
 
-  // Eight of ten is short of the target.
-  const worse = recordBlindPlay({ ...tally, plays: 9, correct: 8 }, 'benny', 'pufferfish')
+  // Ten of twelve is short of the target.
+  const worse = recordBlindPlay({ ...tally, plays: 11, correct: 10 }, 'benny', 'pufferfish')
   assert.equal(byLabel(voiceChecks({ ...log, blind: { Jeremy: worse } }, people), 'Jeremy names').pass, false)
 
-  // Fewer than ten plays is not yet a result, however well they went.
-  const early = { ...emptyBlindTally(), plays: 4, correct: 4 }
+  // Fewer than a full round is not yet a result, however well it went.
+  const early = { ...emptyBlindTally(), plays: 10, correct: 10 }
   assert.equal(byLabel(voiceChecks({ ...log, blind: { Jeremy: early } }, people), 'Jeremy names').pass, null)
 
   log = setRating(log, 'Jeremy', 'benny', { clarity: 5, naturalness: 4, personality: 4, annoying: false })
@@ -194,6 +199,14 @@ test('voice targets: nine of ten blind, good ratings from both adults, nobody an
   assert.equal(byLabel(checks, 'Benny: naturalness').pass, true, 'mean 3.5 meets 3.5')
   assert.equal(byLabel(checks, 'Benny: annoying').pass, false, 'one annoyed adult is enough')
   assert.equal(byLabel(checks, 'Pufferfish: clarity').pass, null)
+  // Every character is on the card, rated or not.
+  for (const name of ['Gus', 'Sheldon', 'Crab', 'Jellyfish']) assert.equal(byLabel(checks, `${name}: clarity`).pass, null)
+  // Ratings saved when there were two fish gain the later characters without losing anything.
+  const older = { ...log, ratings: { Judy: { benny: log.ratings.Judy.benny, pufferfish: log.ratings.Judy.pufferfish } } }
+  const rated = setRating(older, 'Judy', 'gus', { clarity: 4 })
+  assert.equal(rated.ratings.Judy.gus.clarity, 4)
+  assert.equal(rated.ratings.Judy.benny.clarity, 3)
+  assert.equal(rated.ratings.Judy.crab.clarity, null)
 })
 
 const approach = (id, first, actual, profiles = ['Jeremy', 'Judy']) => ({
@@ -266,13 +279,21 @@ test('conversation targets: delay, understanding, memory and cost', () => {
   assert.equal(byLabel(checks, 'worst').pass, false)
   assert.equal(byLabel(checks, 'typical').pass, true)
 
-  // The memory test passes only when both fish passed; one mix-up fails it.
+  // The memory test passes once two characters have passed; one mix-up anywhere fails it.
+  assert.equal(byLabel(conversationChecks(log, price), 'Memory test').value, 'not run')
   log = { ...log, memoryTest: { benny: 'pass', pufferfish: null } }
   assert.equal(byLabel(conversationChecks(log, price), 'Memory test').pass, null)
   log = { ...log, memoryTest: { benny: 'pass', pufferfish: 'pass' } }
   assert.equal(byLabel(conversationChecks(log, price), 'Memory test').pass, true)
+  assert.equal(byLabel(conversationChecks(log, price), 'Memory test').value, 'Benny pass, Pufferfish pass')
+  log = { ...log, memoryTest: { ...emptyTrialLog(started).memoryTest, benny: 'pass', crab: 'pass' } }
+  assert.equal(byLabel(conversationChecks(log, price), 'Memory test').pass, true, 'any two characters will do')
   log = { ...log, memoryTest: { benny: 'pass', pufferfish: 'mixup' } }
   assert.equal(byLabel(conversationChecks(log, price), 'Memory test').pass, false)
+  log = { ...log, memoryTest: { benny: 'pass', pufferfish: 'pass', jellyfish: 'mixup' } }
+  assert.equal(byLabel(conversationChecks(log, price), 'Memory test').pass, false)
+  // A fresh scorecard has a slot for every character.
+  assert.deepEqual(Object.keys(emptyTrialLog(started).memoryTest), ['benny', 'pufferfish', 'gus', 'sheldon', 'crab', 'jellyfish'])
 })
 
 // ----------------------------------------------------------------- write-up

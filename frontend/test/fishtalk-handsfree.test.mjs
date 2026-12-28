@@ -12,6 +12,7 @@ import {
   judgeFaces,
   judgeUtterance,
   stepAttention,
+  whoAnswers,
 } from '../src/components/fishtalk/handsFree.ts'
 import { defaultThresholds } from '../src/components/fishtalk/recognition.ts'
 import { UtteranceCollector, defaultVadConfig, initialVad, levelSwing, speechThreshold, stepVad } from '../src/components/fishtalk/vad.ts'
@@ -217,6 +218,41 @@ test('the fish that is named answers; with both named, the first', () => {
   assert.equal(addressedFish('What time is it?'), null)
   // Not fooled by words that merely contain the name.
   assert.equal(addressedFish('I spent a penny on Bennyhill.'), null)
+})
+
+test('each of the six is heard by name, however the transcription spells it', () => {
+  assert.equal(addressedFish('Gus, how far across are you?'), 'gus')
+  assert.equal(addressedFish('how is it going guss'), 'gus')
+  assert.equal(addressedFish('Sheldon, are you awake?'), 'sheldon')
+  assert.equal(addressedFish('Hey Shelton, you missed a spot.'), 'sheldon')
+  assert.equal(addressedFish('Crab, who is in charge?'), 'crab')
+  assert.equal(addressedFish('What does Crabby think?'), 'crab')
+  assert.equal(addressedFish('Jellyfish, how are the bubbles?'), 'jellyfish')
+  assert.equal(addressedFish('jelly fish what are you doing'), 'jellyfish')
+  assert.equal(addressedFish('Good night, Jelly.'), 'jellyfish')
+  // With several named, the first one is the one being spoken to.
+  assert.equal(addressedFish('Gus, is the crab always this bossy?'), 'gus')
+  assert.equal(addressedFish('Crab, wake Sheldon up.'), 'crab')
+  // Words that only contain a name do not count.
+  assert.equal(addressedFish('I was disgusted by the crabgrass.'), null)
+  assert.equal(addressedFish('Pass the jellybeans, August.'), null)
+})
+
+test('hands-free they take turns, and a name jumps the queue', () => {
+  // Nobody named: the one after whoever spoke last, starting with Benny.
+  assert.equal(whoAnswers('What time is it?', null), 'benny')
+  assert.equal(whoAnswers('What time is it?', 'benny'), 'pufferfish')
+  assert.equal(whoAnswers('And then?', 'pufferfish'), 'gus')
+  assert.equal(whoAnswers('Really?', 'jellyfish'), 'benny')
+  // A name wins, even when it is that character's turn to wait.
+  assert.equal(whoAnswers('Sheldon, are you awake?', 'benny'), 'sheldon')
+  assert.equal(whoAnswers('Benny, again!', 'benny'), 'benny')
+
+  // A run of unnamed sentences goes all the way round, and a name in the middle moves where it carries on from.
+  const order = []
+  let last = null
+  for (const heard of ['one', 'two', 'three', 'Crab, four', 'five', 'six', 'seven']) order.push((last = whoAnswers(heard, last)))
+  assert.deepEqual(order, ['benny', 'pufferfish', 'gus', 'crab', 'jellyfish', 'benny', 'pufferfish'])
 })
 
 test('greetings use the name, vary, and fit the time of day', () => {

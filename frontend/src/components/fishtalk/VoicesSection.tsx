@@ -5,10 +5,12 @@ import { useEffect, useRef, useState } from 'react'
 import {
   auditionLine,
   blindOrder,
+  describeBlindTally,
   defaultVoiceStyles,
   emptyBlindTally,
   engineNames,
   fishIds,
+  fishKinds,
   fishNames,
   openAiVoicePrefix,
   pitchRange,
@@ -151,7 +153,7 @@ export function VoicesSection({ lab }: { lab: LabShared }) {
 
       <section className="panel">
         <h2>The line</h2>
-        <p className="ft-muted">Both fish say the same words, so the only difference is the voice.</p>
+        <p className="ft-muted">Every character says the same words, so the only difference is the voice.</p>
         <textarea className="ft-notes" rows={2} value={line} onChange={(event) => setLine(event.target.value)} />
         <p className={tooLong ? 'ft-error' : 'ft-muted'}>
           {text.length} of {limit} characters.{' '}
@@ -167,7 +169,9 @@ export function VoicesSection({ lab }: { lab: LabShared }) {
           const engineUnavailable = !engineReady(settings.engine)
           return (
             <section className="panel" key={fish}>
-              <h2>{fishNames[fish]}</h2>
+              <h2>
+                {fishNames[fish]} <small className="ft-kind">{fishKinds[fish]}</small>
+              </h2>
               <div className="ft-choice" role="group" aria-label={`${fishNames[fish]} voice engine`}>
                 {voiceEngines.map((engine) => (
                   <button
@@ -424,7 +428,7 @@ export function VoicesSection({ lab }: { lab: LabShared }) {
             return (
               <li key={name}>
                 <strong>{name}</strong>:{' '}
-                {tally ? `${tally.correct} of ${tally.plays} correct (Benny ${tally.byFish.benny.correct}/${tally.byFish.benny.plays}, Pufferfish ${tally.byFish.pufferfish.correct}/${tally.byFish.pufferfish.plays})` : 'not tried'}
+                {tally ? `${tally.correct} of ${tally.plays} correct (${describeBlindTally(tally)})` : 'not tried'}
                 {tally && (
                   <button type="button" className="ft-small" onClick={() => clearBlind(name)}>
                     Clear
