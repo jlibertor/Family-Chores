@@ -26,6 +26,11 @@ export type LabShared = {
   setMicOn: (on: boolean) => void
   /** Says what is leaving the tablet right now (null when the call is over). */
   noteSent: (what: string | null) => void
+  /**
+   * Keeps the Parent session open until the given `Date.now()` time even
+   * with no touches, for hands-free mode. Null goes back to the usual rule.
+   */
+  holdSessionUntil: (until: number | null) => void
   /** Sections hand over a way to halt whatever they have running; Stop all calls them. */
   onStopAll: (stop: () => void) => () => void
   recognition: Recognition

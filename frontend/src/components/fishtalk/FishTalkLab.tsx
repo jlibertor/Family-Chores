@@ -81,6 +81,7 @@ export default function FishTalkLab({
 
   const stoppers = useRef(new Set<() => void>())
   const lastTouch = useRef(0)
+  const heldUntil = useRef(0)
 
   const noteSent = useCallback((what: string | null) => {
     setSending(what)
@@ -188,10 +189,14 @@ export default function FishTalkLab({
   useEffect(() => {
     if (!active) return
     const timer = window.setInterval(() => {
-      if (Date.now() - lastTouch.current < holdOpenMs) holdSession.current()
+      if (Date.now() - lastTouch.current < holdOpenMs || Date.now() < heldUntil.current) holdSession.current()
     }, 20_000)
     return () => window.clearInterval(timer)
   }, [active])
+
+  const holdSessionUntil = useCallback((until: number | null) => {
+    heldUntil.current = until ?? 0
+  }, [])
 
   const onStopAll = useCallback((stop: () => void) => {
     stoppers.current.add(stop)
@@ -225,6 +230,7 @@ export default function FishTalkLab({
     speaking,
     setMicOn,
     noteSent,
+    holdSessionUntil,
     onStopAll,
     recognition,
   }

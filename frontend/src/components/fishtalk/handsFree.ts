@@ -1,0 +1,272 @@
+// Talking fish lab: hands-free mode. The fish notice an enrolled adult,
+// greet them if they linger, and answer what they say while they face the
+// tablet. Nobody else is ever greeted or listened to on their own.
+//
+// This file is the reasoning only: who is in view, who the fish are paying
+// attention to, whether something said was meant for them, and which fish
+// was spoken to. Pure: no camera, no microphone, no clock of its own.
+// (docs/handoff/open/talking_fish_test_plan.md)
+
+import type { FishId } from './fishVoices'
+import type { FaceObservation, MatchThresholds } from './recognition'
+
+/** A face with the head angles the face library measured, in degrees. Null when it could not. */
+export type WatchedFace = FaceObservation & { yaw: number | null; pitch: number | null }
+
+export type FaceVerdict = {
+  /** The enrolled adult this face is, or null. */
+  name: string | null
+  state: 'match' | 'uncertain' | 'unknown'
+  best: number
+  size: number
+  /** Looking at the tablet, within the tolerance. */
+  facing: boolean
+  yaw: number | null
+  pitch: number | null
+}
+
+/** How far off straight-on a head may be turned and still count as facing the tablet, in degrees. */
+export const defaultFacingDegrees = 28
+
+/**
+ * A head counts as facing the tablet when both angles are inside the
+ * tolerance. If the library gave no angles the face is taken to be facing:
+ * better to answer someone than to go deaf because a measurement is missing.
+ */
+export function isFacing(face: Pick<WatchedFace, 'yaw' | 'pitch'>, toleranceDegrees = defaultFacingDegrees): boolean {
+  if (face.yaw === null || face.pitch === null) return true
+  return Math.abs(face.yaw) <= toleranceDegrees && Math.abs(face.pitch) <= toleranceDegrees
+}
+
+/**
+ * Who each face in view is. Unlike the recognition test, which refuses to
+ * name anyone when several people are in view, this judges every face on its
+ * own, because hands-free needs to know that an enrolled adult is there even
+ * in company. One name is never given to two faces.
+ */
+export function judgeFaces(
+  faces: readonly WatchedFace[],
+  profiles: readonly string[],
+  thresholds: MatchThresholds,
+  facingDegrees = defaultFacingDegrees,
+): FaceVerdict[] {
+  const verdicts: FaceVerdict[] = faces
+    .filter((face) => face.score >= thresholds.minFaceScore && face.size >= thresholds.minFaceSize)
+    .map((face) => {
+      const ranked = profiles
+        .map((name) => ({ name, similarity: face.similarities[name] ?? 0 }))
+        .sort((a, b) => b.similarity - a.similarity)
+      const best = ranked[0]?.similarity ?? 0
+      const runnerUp = ranked[1]?.similarity ?? null
+      const clear = runnerUp === null || best - runnerUp >= thresholds.margin
+      const matched = ranked.length > 0 && best >= thresholds.match && clear
+      return {
+        name: matched ? ranked[0].name : null,
+        state: matched ? 'match' : best >= thresholds.uncertain ? 'uncertain' : 'unknown',
+        best,
+        size: face.size,
+        facing: isFacing(face, facingDegrees),
+        yaw: face.yaw,
+        pitch: face.pitch,
+      }
+    })
+
+  // Two faces cannot both be the same person: the likelier one keeps the name.
+  for (const verdict of verdicts) {
+    if (!verdict.name) continue
+    const rival = verdicts.find((other) => other !== verdict && other.name === verdict.name && other.best > verdict.best)
+    if (rival) {
+      verdict.name = null
+      verdict.state = 'uncertain'
+    }
+  }
+  return verdicts
+}
+
+// ---------------------------------------------------------------- attention
+
+export type HandsFreeConfig = {
+  /** How long an enrolled adult must stay before they are greeted. */
+  lingerMs: number
+  /** How long they must be out of view before the visit is over. */
+  leaveGapMs: number
+  /** No second greeting for the same person within this long. */
+  regreetMs: number
+  /** Speech counts as meant for the fish if the speaker faced the tablet this recently before it began. */
+  facingGraceMs: number
+  /** Other people count as present for this long after they were last seen. */
+  companyHoldMs: number
+  /** Whether to greet at all. */
+  greet: boolean
+}
+
+export const defaultHandsFreeConfig: HandsFreeConfig = {
+  lingerMs: 3000,
+  leaveGapMs: 2500,
+  regreetMs: 10 * 60 * 1000,
+  facingGraceMs: 1500,
+  companyHoldMs: 2000,
+  greet: true,
+}
+
+/** What the fish are paying attention to. */
+export type Attention = {
+  /** The enrolled adult being attended to, or null when nobody is. */
+  person: string | null
+  /** When this visit began. */
+  since: number
+  lastSeen: number
+  /** When they were last seen facing the tablet. 0 when never this visit. */
+  lastFacing: number
+  /** When anyone else was last in view. 0 when never this visit. */
+  companyAt: number
+  greetedThisVisit: boolean
+  /** When each person was last greeted, across visits. */
+  lastGreeted: Record<string, number>
+}
+
+export const initialAttention = (): Attention => ({
+  person: null,
+  since: 0,
+  lastSeen: 0,
+  lastFacing: 0,
+  companyAt: 0,
+  greetedThisVisit: false,
+  lastGreeted: {},
+})
+
+export type AttentionEvent =
+  | { type: 'arrived'; name: string }
+  | { type: 'greet'; name: string; company: boolean }
+  | { type: 'left'; name: string }
+
+export const hasCompany = (attention: Attention, now: number, config: HandsFreeConfig = defaultHandsFreeConfig) =>
+  attention.companyAt > 0 && now - attention.companyAt <= config.companyHoldMs
+
+/**
+ * Feeds one frame's verdicts to the attention tracker.
+ *
+ * The fish attend to one enrolled adult at a time: whoever arrived first,
+ * and the nearest if two arrive together. They stay with that person until
+ * they have been out of view for a moment. Faces that are not enrolled never
+ * start a visit; they only count as company.
+ */
+export function stepAttention(
+  state: Attention,
+  verdicts: readonly FaceVerdict[],
+  now: number,
+  config: HandsFreeConfig = defaultHandsFreeConfig,
+): { state: Attention; events: AttentionEvent[] } {
+  const events: AttentionEvent[] = []
+  const enrolled = verdicts.filter((verdict) => verdict.name !== null)
+  let next: Attention = { ...state }
+
+  const current = next.person ? enrolled.find((verdict) => verdict.name === next.person) : undefined
+
+  if (next.person && !current && now - next.lastSeen >= config.leaveGapMs) {
+    events.push({ type: 'left', name: next.person })
+    next = { ...initialAttention(), lastGreeted: next.lastGreeted }
+  }
+
+  if (!next.person && enrolled.length > 0) {
+    const nearest = [...enrolled].sort((a, b) => b.size - a.size)[0]
+    next = {
+      ...next,
+      person: nearest.name,
+      since: now,
+      lastSeen: now,
+      lastFacing: nearest.facing ? now : 0,
+      companyAt: 0,
+      greetedThisVisit: false,
+    }
+    events.push({ type: 'arrived', name: nearest.name as string })
+  }
+
+  const seen = next.person ? enrolled.find((verdict) => verdict.name === next.person) : undefined
+  if (seen) {
+    next.lastSeen = now
+    if (seen.facing) next.lastFacing = now
+    if (verdicts.length > 1) next.companyAt = now
+
+    const lastGreeted = next.lastGreeted[seen.name as string] ?? Number.NEGATIVE_INFINITY
+    if (
+      config.greet &&
+      !next.greetedThisVisit &&
+      seen.facing &&
+      now - next.since >= config.lingerMs &&
+      now - lastGreeted >= config.regreetMs
+    ) {
+      next.greetedThisVisit = true
+      next.lastGreeted = { ...next.lastGreeted, [seen.name as string]: now }
+      events.push({ type: 'greet', name: seen.name as string, company: hasCompany(next, now, config) })
+    }
+  }
+
+  return { state: next, events }
+}
+
+export type UtteranceVerdict = {
+  accept: boolean
+  reason: 'ok' | 'nobody' | 'not_facing'
+  /** Who the fish take the speaker to be. Null in company, when they cannot tell. */
+  speaker: string | null
+  company: boolean
+}
+
+/**
+ * Was something that was just said meant for the fish?
+ *
+ * Only while an enrolled adult is being attended to, and only if that adult
+ * faced the tablet at some point from just before the speech began. With
+ * other people in view the fish still answer, but treat the speaker as
+ * unknown, because a second face does not say who spoke.
+ */
+export function judgeUtterance(
+  attention: Attention,
+  speech: { startedAt: number; endedAt: number },
+  config: HandsFreeConfig = defaultHandsFreeConfig,
+): UtteranceVerdict {
+  if (!attention.person) return { accept: false, reason: 'nobody', speaker: null, company: false }
+  const company = hasCompany(attention, speech.endedAt, config)
+  if (attention.lastFacing < speech.startedAt - config.facingGraceMs) {
+    return { accept: false, reason: 'not_facing', speaker: null, company }
+  }
+  return { accept: true, reason: 'ok', speaker: company ? null : attention.person, company }
+}
+
+// ------------------------------------------------------------------- the fish
+
+/** The fish named in what was said, or null. With both named, the first one. */
+export function addressedFish(text: string): FishId | null {
+  const lower = text.toLowerCase()
+  const benny = lower.search(/\bbenn(?:y|ie)\b/)
+  const puffer = lower.search(/\bpuffer\s?fish\b|\bpuffer\b|\bpuffy\b/)
+  if (benny < 0 && puffer < 0) return null
+  if (benny < 0) return 'pufferfish'
+  if (puffer < 0) return 'benny'
+  return benny < puffer ? 'benny' : 'pufferfish'
+}
+
+/** The label the conversation keeps group talk under, apart from anyone's own memory. */
+export const everyone = '(everyone)'
+
+const partOfDay = (hour: number) => (hour < 5 ? 'night' : hour < 12 ? 'morning' : hour < 17 ? 'afternoon' : hour < 22 ? 'evening' : 'night')
+
+/**
+ * Benny's hello. A small fixed set per person, so the cloud voice is fetched
+ * once for each and replayed for nothing after that.
+ */
+export function greetingFor(name: string | null, hour: number, pick: number): string {
+  const who = name ? ` ${name}` : ''
+  const part = partOfDay(hour)
+  const lines = [
+    `Oh! Hi${who}! You're here!`,
+    part === 'morning' ? `Good morning${who}! Is it breakfast?` : part === 'night' ? `${name ?? 'Hey'}! You're up late! So am I!` : `Hi${who}! I was hoping it was you!`,
+    `${name ?? 'Hey'}! Hi! Did you bring food?`,
+    `Ooh, it's${who || ' you'}! Hello! Hello!`,
+  ]
+  return lines[Math.abs(Math.floor(pick)) % lines.length]
+}
+
+/** How long hands-free may hold the Parent session open before it stops by itself. */
+export const handsFreeMaxMs = 2 * 60 * 60 * 1000

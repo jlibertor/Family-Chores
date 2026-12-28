@@ -15,7 +15,13 @@ export type SeenFace = FaceObservation & {
   box: [number, number, number, number]
   /** The face's descriptor, or null when the library could not produce one. */
   descriptor: number[] | null
+  /** How far the head is turned left or right, and tipped up or down, in degrees. Null when not measured. */
+  yaw: number | null
+  pitch: number | null
 }
+
+const degrees = (radians: number | undefined) =>
+  typeof radians === 'number' && Number.isFinite(radians) ? (radians * 180) / Math.PI : null
 
 export type FrameAnalysis = {
   faces: SeenFace[]
@@ -90,6 +96,8 @@ export class FaceEngine {
         similarities,
         box: [left, top, width, height],
         descriptor,
+        yaw: degrees(face.rotation?.angle.yaw),
+        pitch: degrees(face.rotation?.angle.pitch),
       }
     })
     const ms = performance.now() - began

@@ -38,6 +38,9 @@ export type RecognitionReadout = {
 
 export type Recognition = ReturnType<typeof useRecognition>['recognition']
 
+/** What a frame listener is told: the faces just analysed, or null when the camera has stopped. */
+export type FrameReport = { faces: readonly SeenFace[]; names: readonly string[]; thresholds: MatchThresholds } | null
+
 const loadThresholds = (): MatchThresholds => {
   const saved = readStored(storageKeys.thresholds)
   const source = saved && typeof saved === 'object' ? (saved as Record<string, unknown>) : {}
@@ -85,6 +88,9 @@ export function useRecognition(updateLog: (change: (current: TrialLog) => TrialL
   const snapshotRef = useRef<RecognitionSnapshot>(null)
   const frameStatsRef = useRef({ count: 0, totalMs: 0, worstMs: 0 })
   const lastFrameAtRef = useRef(0)
+  const lastFaceAtRef = useRef(0)
+  const slowWhenIdleRef = useRef(false)
+  const frameListeners = useRef(new Set<(report: FrameReport) => void>())
   const settingsRef = useRef({ profiles, withheld, thresholds, counting })
 
   // The frame loop reads the settings through a ref so a slider move does not restart the camera.
@@ -143,6 +149,8 @@ export function useRecognition(updateLog: (change: (current: TrialLog) => TrialL
     feedRef.current = null
     if (videoRef.current) videoRef.current.srcObject = null
 
+    for (const listener of frameListeners.current) listener(null)
+
     const { state, finished } = finishTracker(trackerRef.current)
     trackerRef.current = state
     if (finished && settingsRef.current.counting) keepApproach(finished)
@@ -154,8 +162,9 @@ export function useRecognition(updateLog: (change: (current: TrialLog) => TrialL
     setPhase('off')
   }, [flushFrameStats, keepApproach])
 
-  const start = useCallback(async () => {
-    if (feedRef.current) return
+  /** Resolves true once frames are being analysed, false if the camera or the models could not start. */
+  const start = useCallback(async (): Promise<boolean> => {
+    if (feedRef.current) return true
     setError('')
     setPhase('starting')
     const run = (runRef.current += 1)
@@ -164,7 +173,7 @@ export function useRecognition(updateLog: (change: (current: TrialLog) => TrialL
       const feed = await openCamera()
       if (run !== runRef.current) {
         feed.stop()
-        return
+        return false
       }
       feedRef.current = feed
       setSimulated(feed.simulated)
@@ -178,7 +187,7 @@ export function useRecognition(updateLog: (change: (current: TrialLog) => TrialL
         engineRef.current = loaded.engine
         setEngineInfo({ loadMs: loaded.loadMs, backend: loaded.backend })
       }
-      if (run !== runRef.current) return
+      if (run !== runRef.current) return false
       trackerRef.current = createTracker(trackerRef.current.nextId)
       setPhase('on')
 
@@ -198,6 +207,11 @@ export function useRecognition(updateLog: (change: (current: TrialLog) => TrialL
           const step = stepTracker(trackerRef.current, decision, now, { profiles: names, brightness: analysis.brightness })
           trackerRef.current = step.state
           if (step.finished && settings.counting) keepApproach(step.finished)
+
+          if (analysis.faces.length > 0) lastFaceAtRef.current = now
+          for (const listener of frameListeners.current) {
+            listener({ faces: analysis.faces, names, thresholds: settings.thresholds })
+          }
 
           const steady = stableAnswer(step.state.window)
           latestFacesRef.current = analysis.faces
@@ -227,11 +241,14 @@ export function useRecognition(updateLog: (change: (current: TrialLog) => TrialL
         } catch (frameError) {
           setError(frameError instanceof Error ? frameError.message : 'A frame could not be analysed.')
         }
-        if (run === runRef.current) timerRef.current = window.setTimeout(() => void tick(), 90)
+        // Hands-free runs for hours: with nobody in view for a while, look only a couple of times a second.
+        const idle = slowWhenIdleRef.current && performance.now() - lastFaceAtRef.current > 5000
+        if (run === runRef.current) timerRef.current = window.setTimeout(() => void tick(), idle ? 500 : 90)
       }
       void tick()
+      return true
     } catch (startError) {
-      if (run !== runRef.current) return
+      if (run !== runRef.current) return false
       feedRef.current?.stop()
       feedRef.current = null
       setPhase('off')
@@ -240,6 +257,7 @@ export function useRecognition(updateLog: (change: (current: TrialLog) => TrialL
           ? describeMediaError(startError, 'camera')
           : `Recognition could not start: ${startError instanceof Error ? startError.message : 'unknown error'}`,
       )
+      return false
     }
   }, [draw, flushFrameStats, keepApproach])
 
@@ -294,6 +312,18 @@ export function useRecognition(updateLog: (change: (current: TrialLog) => TrialL
     setWithheld((current) => (current.includes(name) ? current.filter((entry) => entry !== name) : [...current, name]))
   }, [])
 
+  /** Hands a listener every analysed frame, and null when the camera stops. Returns the way to stop listening. */
+  const onFrame = useCallback((listener: (report: FrameReport) => void) => {
+    frameListeners.current.add(listener)
+    return () => {
+      frameListeners.current.delete(listener)
+    }
+  }, [])
+
+  const setSlowWhenIdle = useCallback((slow: boolean) => {
+    slowWhenIdleRef.current = slow
+  }, [])
+
   /** The latest steady answer, for the conversation test. Read at the moment a turn starts. */
   const snapshot = useCallback((): RecognitionSnapshot => snapshotRef.current, [])
 
@@ -319,6 +349,8 @@ export function useRecognition(updateLog: (change: (current: TrialLog) => TrialL
     forgetProfile,
     toggleWithheld,
     snapshot,
+    onFrame,
+    setSlowWhenIdle,
   }
   return { recognition, videoRef, canvasRef }
 }

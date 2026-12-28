@@ -13,18 +13,24 @@ import {
   type Memory,
 } from './conversation.ts'
 import { fishIds, fishNames, engineNames, type FishId } from './fishVoices.ts'
+import { addressedFish, everyone, greetingFor } from './handsFree.ts'
+import type { TurnOutcome } from './handsFreeController'
+import { HandsFreePanel } from './HandsFreePanel'
 import type { ReplyProviderId } from './labApi'
 import { errorText, isAbort, type LabShared } from './labShared'
 import { describeMediaError, microphoneSupported, startRecording, type ActiveRecording } from './micRecorder'
 import { stateLabels } from './recognition.ts'
+import { spokenWords } from './selfTest.ts'
 import { addUsage, recordLimit, utcDay, type TurnRecord } from './trialLog.ts'
-import { bytesToBase64, encodeWav, maxRecordingSeconds, minRecordingSeconds, silenceRms, speechSampleRate } from './wav.ts'
+import { encodeWav, maxRecordingSeconds, minRecordingSeconds, silenceRms, speechSampleRate } from './wav.ts'
 
 type Line = {
   id: number
   fish: FishId
   speaker: string | null
-  input: 'voice' | 'typed'
+  input: 'voice' | 'typed' | 'greeting'
+  /** True when hands-free mode started this turn, not the Talk button. */
+  handsFree: boolean
   heard: string
   reply: string
   voice: string
@@ -58,6 +64,8 @@ export function ConversationSection({ lab }: { lab: LabShared }) {
   const abortRef = useRef<AbortController | null>(null)
   const turnRef = useRef(0)
   const lineIdRef = useRef(0)
+  const greetingCountRef = useRef(0)
+  const [handsFree, setHandsFree] = useState(false)
   const turnCountRef = useRef(lab.log.turns.length)
 
   useEffect(() => {
@@ -98,12 +106,27 @@ export function ConversationSection({ lab }: { lab: LabShared }) {
   const activeProvider = provider ?? status?.conversation.provider ?? 'workers-ai'
   const replyModel = providers.find((entry) => entry.id === activeProvider)?.model ?? status?.conversation.model ?? ''
 
-  const runTurn = async (input: { kind: 'voice'; samples: Float32Array; seconds: number } | { kind: 'typed'; text: string }, releasedAt: number) => {
+  /**
+   * One exchange. `auto` is set when hands-free mode heard it: then the
+   * speaker comes from who the camera recognised, and the fish from whichever
+   * was named.
+   */
+  const runTurn = async (
+    input: { kind: 'voice'; samples: Float32Array; seconds: number } | { kind: 'typed'; text: string },
+    releasedAt: number,
+    auto?: { speaker: string | null; company: boolean },
+  ): Promise<TurnOutcome> => {
     const turn = (turnRef.current += 1)
     const abort = new AbortController()
     abortRef.current = abort
     const day = utcDay(Date.now())
-    const choice = chooseSpeaker({ useRecognition: useRecognized, manual, recognition: recognition.snapshot(), now: Date.now() })
+    const choice = auto
+      ? {
+          speaker: auto.speaker,
+          memoryPaused: auto.company,
+          note: auto.company ? 'Hands-free, with other people in view: nothing personal.' : `Hands-free: ${auto.speaker} is in view.`,
+        }
+      : chooseSpeaker({ useRecognition: useRecognized, manual, recognition: recognition.snapshot(), now: Date.now() })
     setSpeakerNote(choice.note)
     setError('')
     setNotice('')
@@ -115,42 +138,55 @@ export function ConversationSection({ lab }: { lab: LabShared }) {
         setPhase('transcribing')
         noteSent(`${input.seconds.toFixed(1)} s of recorded audio to transcription`)
         const began = performance.now()
-        const result = await api.transcribe(bytesToBase64(encodeWav(input.samples, speechSampleRate)), people, abort.signal)
+        const result = await api.transcribe(encodeWav(input.samples, speechSampleRate), abort.signal)
         transcribeMs = performance.now() - began
         noteSent(null)
         updateLog((log) => addUsage(log, day, { transcribeSeconds: input.seconds, transcribeCalls: 1 }))
         heard = result.text
-        if (!heard) {
-          setNotice("The tablet heard sound but no words. Try again, a little closer.")
+        // With no Talk button, a cough or a clatter can reach here. Fewer than two words is not a question.
+        if (!heard || (auto && spokenWords(heard).length < 2)) {
+          if (!auto) setNotice("The tablet heard sound but no words. Try again, a little closer.")
           setPhase('idle')
-          return
+          return 'no_words'
         }
       }
-      if (turn !== turnRef.current) return
+      if (turn !== turnRef.current) return 'failed'
+
+      // Hands-free: the fish that was named answers; otherwise whichever is chosen above.
+      const turnFish: FishId = auto ? (addressedFish(heard) ?? fish) : fish
+      if (turnFish !== fish) setFish(turnFish)
 
       setPhase('thinking')
       noteSent('what was said to the reply model')
-      const history = choice.memoryPaused ? [] : remembered(memory, choice.speaker, fish)
+      // In company nothing personal is used or kept. Hands-free still keeps a short
+      // thread of the group's own talk, apart from anyone's memory, so follow-ups make sense.
+      const memoryKey = choice.memoryPaused ? (auto ? everyone : null) : choice.speaker
+      const history = memoryKey ? remembered(memory, memoryKey, turnFish) : []
       const beganReply = performance.now()
       const answer = await api.reply(
-        { fish, speaker: choice.speaker, text: heard, history, bystanders: choice.memoryPaused, provider: activeProvider },
+        { fish: turnFish, speaker: choice.speaker, text: heard, history, bystanders: choice.memoryPaused, provider: activeProvider },
         abort.signal,
       )
       const replyDoneAt = performance.now()
       noteSent(null)
-      if (turn !== turnRef.current) return
+      if (turn !== turnRef.current) return 'failed'
       updateLog((log) =>
         addUsage(log, day, { replyCalls: 1, inputTokens: answer.usage.inputTokens, outputTokens: answer.usage.outputTokens }),
       )
-      if (!choice.memoryPaused) setMemory((current) => remember(current, choice.speaker, fish, { heard, reply: answer.reply }))
+      if (memoryKey) {
+        setMemory((current) =>
+          remember(current, memoryKey, turnFish, { heard, reply: answer.reply }, memoryKey === everyone ? 6 : undefined),
+        )
+      }
 
-      const settings = lab.voices[fish]
+      const settings = lab.voices[turnFish]
       const lineId = (lineIdRef.current += 1)
       const line: Line = {
         id: lineId,
-        fish,
+        fish: turnFish,
         speaker: choice.speaker,
         input: input.kind,
+        handsFree: Boolean(auto),
         heard,
         reply: answer.reply,
         voice: settings.engine === 'cloud' ? `${engineNames.cloud} (${settings.cloud.voice})` : engineNames.tablet,
@@ -176,7 +212,7 @@ export function ConversationSection({ lab }: { lab: LabShared }) {
           turnCountRef.current += 1
           setLines((current) => current.map((entry) => (entry.id === lineId ? { ...entry, totalMs, voiceMs, recordIndex } : entry)))
           const record: TurnRecord = {
-            fish,
+            fish: turnFish,
             input: input.kind,
             engine: settings.engine,
             totalMs,
@@ -201,14 +237,61 @@ export function ConversationSection({ lab }: { lab: LabShared }) {
             : { ...withUsage, turns: withUsage.turns.map((entry, index) => (index === last ? { ...entry, spokenChars: outcome.billedChars } : entry)) }
         })
       }
+      return 'answered'
     } catch (turnError) {
       if (!isAbort(turnError) && turn === turnRef.current) setError(errorText(turnError))
+      return 'failed'
     } finally {
       noteSent(null)
       if (turn === turnRef.current) {
         setPhase('idle')
         lab.refreshStatus()
       }
+    }
+  }
+
+  /** Hands-free: Benny says hello to an enrolled adult who has lingered. */
+  const greet = async (name: string) => {
+    const turn = (turnRef.current += 1)
+    const abort = new AbortController()
+    abortRef.current = abort
+    const text = greetingFor(name, new Date().getHours(), greetingCountRef.current)
+    greetingCountRef.current += 1
+    const settings = lab.voices.benny
+    const lineId = (lineIdRef.current += 1)
+    setLines((current) =>
+      [
+        ...current,
+        {
+          id: lineId,
+          fish: 'benny' as FishId,
+          speaker: name,
+          input: 'greeting' as const,
+          handsFree: true,
+          heard: '',
+          reply: text,
+          voice: settings.engine === 'cloud' ? `${engineNames.cloud} (${settings.cloud.voice})` : engineNames.tablet,
+          transcribeMs: null,
+          replyMs: 0,
+          voiceMs: null,
+          totalMs: null,
+          recordIndex: null,
+          misheard: false,
+        },
+      ].slice(-40),
+    )
+    setError('')
+    setPhase('speaking')
+    try {
+      const outcome = await player.speak(text, settings, { signal: abort.signal, stream: true })
+      if (outcome.billedChars > 0) {
+        updateLog((log) => addUsage(log, utcDay(Date.now()), { speakChars: outcome.billedChars, speakCalls: 1 }))
+        lab.refreshStatus()
+      }
+    } catch (greetError) {
+      if (!isAbort(greetError) && turn === turnRef.current) setError(errorText(greetError))
+    } finally {
+      if (turn === turnRef.current) setPhase('idle')
     }
   }
 
@@ -367,12 +450,20 @@ export function ConversationSection({ lab }: { lab: LabShared }) {
         </p>
       </section>
 
+      <HandsFreePanel
+        lab={lab}
+        ready={conversationReady}
+        greet={greet}
+        turn={(utterance, context) => runTurn({ kind: 'voice', samples: utterance.samples, seconds: utterance.seconds }, utterance.endedAt, context)}
+        onRunning={setHandsFree}
+      />
+
       <section className="panel">
         <h2>Talk</h2>
         <button
           type="button"
           className={`ft-talk ${phase === 'recording' ? 'ft-talk-live' : ''}`}
-          disabled={!conversationReady || !microphoneSupported()}
+          disabled={!conversationReady || !microphoneSupported() || handsFree}
           onPointerDown={(event) => {
             try {
               // Keeps the release coming here even if the finger slides off the button.
@@ -389,6 +480,7 @@ export function ConversationSection({ lab }: { lab: LabShared }) {
           {phase === 'recording' ? 'Listening… let go when you finish' : `Hold to talk to ${fishNames[fish]}`}
         </button>
         {!microphoneSupported() && <p className="ft-error">This browser cannot record. Use the typed box below.</p>}
+        {handsFree && <p className="ft-muted">Hands-free is running, so the Talk button is off. Typing still works.</p>}
         <p className="ft-readout" aria-live="polite">
           {phaseLabels[phase]}
         </p>
@@ -457,14 +549,20 @@ export function ConversationSection({ lab }: { lab: LabShared }) {
         <ol className="ft-transcript">
           {lines.map((line) => (
             <li key={line.id}>
-              <p>
-                <strong>{line.speaker ?? 'Someone'}</strong> ({line.input === 'voice' ? 'the tablet heard' : 'typed'}): {line.heard}
-              </p>
+              {line.input !== 'greeting' && (
+                <p>
+                  <strong>{line.speaker ?? 'Someone'}</strong> (
+                  {line.input === 'voice' ? (line.handsFree ? 'hands-free, the tablet heard' : 'the tablet heard') : 'typed'}): {line.heard}
+                </p>
+              )}
+              {line.input === 'greeting' && (
+                <p className="ft-muted">{line.speaker} lingered at the tank, so Benny said hello.</p>
+              )}
               <p>
                 <strong>{fishNames[line.fish]}</strong>: {line.reply}
               </p>
               <p className="ft-muted">
-                First word after {seconds(line.totalMs)}.{' '}
+                {line.input !== 'greeting' && `First word after ${seconds(line.totalMs)}.`}{' '}
                 {line.input === 'voice' && (
                   <label className="ft-inline-check">
                     <input type="checkbox" checked={line.misheard} onChange={() => flagMisheard(line)} />
