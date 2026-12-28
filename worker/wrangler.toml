@@ -9,7 +9,10 @@ database_id = "db94d0ac-60c4-4c90-a9cf-b39c40da6b02"
 migrations_dir = "../database/migrations"
 
 [triggers]
-crons = ["0 * * * *"]
+# Hourly housekeeping, plus a five-minute sweep across 01:00-04:59 UTC so eggs
+# hatch on their scheduled minute inside the 6-8pm household window in both
+# PDT (UTC-7) and PST (UTC-8).
+crons = ["0 * * * *", "*/5 1-4 * * *"]
 
 [vars]
 SMS_ENABLED = "true"

@@ -1,5 +1,42 @@
 import { getBennyImagePng, isBennyImageMood } from "./bennyFish";
+import { getHookImagePng, isHookImageSpecies } from "./wormHook";
+import { getPeriscopeFallbackPng, periscopeFallbackMime } from "./periscopeFallback";
+import { getTexterImagePng, isTexterImageMood, isTexterSpecies, type TexterSpecies } from "./fishTexters";
 import type { BennyImageMood } from "./bennyFish";
+import { nextHatchWindowTime } from "./eggWindow";
+import { isInsideHouseholdQuietHours } from "./workdayQuiet";
+import {
+  eveningArtName,
+  eveningArtTierForMood,
+  eveningChoreMaxLength,
+  eveningEditionLines,
+  eveningLineIsEligible,
+  eveningHeroMaxLength,
+  eveningSeriesForDay,
+  eveningSeriesIds,
+  eveningSeriesLabels,
+  eveningTierForMood,
+  eveningTokenValue,
+  fillEveningLine,
+  isEveningSeries,
+  isEveningTier,
+  pickEveningArtVariant,
+  pickEveningLine,
+  type EveningArtTier,
+  type EveningFacts,
+  type EveningSeries,
+  type EveningTier,
+} from "./eveningEdition";
+import { getEveningArtPng, isEveningArtName } from "./eveningArt";
+import {
+  advanceTurtle,
+  catchPearl as catchTurtlePearl,
+  overrideTurtle,
+  turtleEtaHours,
+  type TurtleOverride,
+  type TurtlePhase,
+  type TurtleState,
+} from "./turtleCrossing";
 
 interface Env {
   DB: D1Database;
@@ -28,7 +65,7 @@ type FrequencyType = "daily" | "weekdays" | "weekends" | "weekly" | "monthly" | 
 type AssignmentMode = "household_anyone" | "assigned_individual" | "per_person";
 type AquariumMood = "happy" | "content" | "peckish" | "hungry" | "very_hungry" | "sad";
 type FishHungerMood = "happy" | "slightly_hungry" | "hungry" | "very_hungry" | "emergency_hunger";
-type FishNotificationType = "hunger" | "new_fish" | "fish_birthday" | "fish_growth" | "tank_success" | "test" | "fish_reward_thank_you" | "daily_mood";
+type FishNotificationType = "hunger" | "new_fish" | "fish_birthday" | "fish_growth" | "tank_success" | "test" | "fish_reward_thank_you" | "daily_mood" | "hook_capture" | "periscope_photo" | "cat_sighting";
 type FishMessageSelectionMode = "random" | "escalation";
 
 const corsHeaders = {
@@ -113,26 +150,65 @@ const requireParentPin = (request: Request, env: Env) => {
 
 type AppSettings = {
   test_mode: 0 | 1;
+  /**
+   * The Cat Paw (V4) booked for a specific moment, as an ISO instant, or null.
+   * Every open tank pins its event clock so the warning text goes out five
+   * minutes before this and the paw dips on the dot (Jeremy, 2026-10-27: "I
+   * would like the cat paw to arrive tonight at 8 p.m."). Set from the parent
+   * Settings panel; stays put until cleared, but the tank ignores it once it
+   * is more than half an hour old.
+   */
+  cat_paw_scheduled_at: string | null;
 };
 
 const defaultAppSettings: AppSettings = {
   test_mode: 0,
+  cat_paw_scheduled_at: null,
 };
+
+const catPawScheduledAtSettingKey = "cat_paw_scheduled_at";
+
+function parseIsoInstant(value: unknown): Date | null {
+  if (typeof value !== "string" || value.trim() === "") return null;
+  const date = new Date(value.trim());
+  return Number.isNaN(date.getTime()) ? null : date;
+}
 
 async function getAppSettings(db: D1Database): Promise<AppSettings> {
   try {
     const { results } = await db
-      .prepare("SELECT key, value FROM app_settings WHERE key = 'test_mode'")
+      .prepare("SELECT key, value FROM app_settings WHERE key IN ('test_mode', 'cat_paw_scheduled_at')")
       .all<{ key: string; value: string }>();
     const values = new Map(results.map((row) => [row.key, row.value]));
     const testModeValue = values.get("test_mode");
+    const catPawScheduledAt = parseIsoInstant(values.get(catPawScheduledAtSettingKey));
 
     return {
       test_mode: testModeValue === "1" || testModeValue?.toLowerCase() === "true" ? 1 : 0,
+      cat_paw_scheduled_at: catPawScheduledAt ? catPawScheduledAt.toISOString() : null,
     };
   } catch (error) {
     console.warn("Could not load app settings", error);
     return defaultAppSettings;
+  }
+}
+
+/**
+ * The booked cat paw for the tank poll: one primary-key read, and null once the
+ * booking is more than 30 minutes old (the tank would not honour it anyway, and
+ * a phone opened next week should not see a stale booking at all).
+ */
+async function getScheduledCatPawForTank(db: D1Database, now = new Date()): Promise<string | null> {
+  try {
+    const row = await db
+      .prepare("SELECT value FROM app_settings WHERE key = ?")
+      .bind(catPawScheduledAtSettingKey)
+      .first<{ value: string }>();
+    const at = parseIsoInstant(row?.value);
+    if (!at) return null;
+    return at.getTime() >= now.getTime() - 30 * 60_000 ? at.toISOString() : null;
+  } catch {
+    return null;
   }
 }
 
@@ -146,20 +222,37 @@ async function listAppSettings(db: D1Database) {
   return json({ ok: true, settings: await getAppSettings(db) });
 }
 
+// PUT /api/admin/settings { test_mode?: 0|1, cat_paw_scheduled_at?: ISO | null }
+// Only the keys present in the body change.
 async function saveAppSettings(request: Request, db: D1Database) {
   const body = await readJson(request);
-  const testMode = asActiveFlag(body.test_mode, defaultAppSettings.test_mode);
+  const upsert = (key: string, value: string) =>
+    db
+      .prepare(
+        `INSERT INTO app_settings (key, value, updated_at)
+         VALUES (?, ?, datetime('now'))
+         ON CONFLICT(key) DO UPDATE SET
+           value = excluded.value,
+           updated_at = excluded.updated_at`,
+      )
+      .bind(key, value)
+      .run();
 
-  await db
-    .prepare(
-      `INSERT INTO app_settings (key, value, updated_at)
-       VALUES ('test_mode', ?, datetime('now'))
-       ON CONFLICT(key) DO UPDATE SET
-         value = excluded.value,
-         updated_at = excluded.updated_at`,
-    )
-    .bind(String(testMode))
-    .run();
+  if (body.test_mode !== undefined) {
+    const testMode = asActiveFlag(body.test_mode, defaultAppSettings.test_mode);
+    await upsert("test_mode", String(testMode));
+  }
+
+  if (Object.prototype.hasOwnProperty.call(body, catPawScheduledAtSettingKey)) {
+    const raw = body[catPawScheduledAtSettingKey];
+    if (raw === null || raw === "") {
+      await db.prepare("DELETE FROM app_settings WHERE key = ?").bind(catPawScheduledAtSettingKey).run();
+    } else {
+      const at = parseIsoInstant(raw);
+      if (!at) return badRequest("cat_paw_scheduled_at must be an ISO date-time or null.");
+      await upsert(catPawScheduledAtSettingKey, at.toISOString());
+    }
+  }
 
   return json({ ok: true, settings: await getAppSettings(db) });
 }
@@ -220,6 +313,15 @@ const aquariumSpeciesIds = [
   "happy-jellyfish",
   "starfish",
   "clam",
+  // Designed from a ten-year-old's drawings (2026-08-16). Undiscovered species
+  // hatch in list order, so the danio arrives first, then the lobster. Both are
+  // special: never hookable (see hookableSpeciesIds).
+  "danio",
+  "lobster",
+  // The plecostomus (2026-10-16): one per tank, hatches once the species queue
+  // (the three danios) is spent — undiscovered-first picks it exactly once.
+  // Never hookable, never texts.
+  "pleco",
 ];
 
 const publicMemberNameSql = (alias: string) => `COALESCE(NULLIF(TRIM(${alias}.nickname), ''), ${alias}.display_name)`;
@@ -236,6 +338,9 @@ const envFlag = (value: string | undefined, fallback: boolean) => {
 const householdTimeZone = "America/Los_Angeles";
 const defaultFishTextStartTime = "09:00";
 const defaultFishTextStopTime = "23:00";
+// Only the hourly cron runs the SMS jobs; the evening five-minute cron exists
+// for egg hatching alone (see wrangler.toml).
+const hourlyCronExpression = "0 * * * *";
 const defaultEggIncubationMinutes = 3 * 24 * 60;
 
 type HouseholdCalendar = {
@@ -394,6 +499,13 @@ type AquariumStateRow = {
   panic_chores_needed: number;
   panic_expires_at: string | null;
   everything_good_until: string | null;
+  turtle_phase: TurtlePhase;
+  turtle_progress: number;
+  turtle_progress_at: string | null;
+  turtle_phase_since: string | null;
+  turtle_next_start_at: string | null;
+  turtle_pearl_waiting: number;
+  turtle_crossings: number;
 };
 
 type AquariumCreatureRow = {
@@ -474,10 +586,256 @@ const bennyPeckishMessages = [
   "Kinda Hungry...",
 ] as const;
 
+// The special fish take turns texting (2026-08-16, per Jeremy): Benny, the
+// starfish, the danio and the lobster each have their own voice. Benny keeps
+// the pools above; the others live here. Same three buckets per fish
+// (happy/content, peckish, hungry-and-worse) and the same selection rule
+// (in order on the first pass, then random with no back-to-back repeats).
+// Only fish actually swimming in the tank are eligible, and senders rotate
+// round-robin by who texted least recently.
+type FishTexter = "benny-fish" | TexterSpecies;
+
+type FishTexterVoice = {
+  label: string;
+  happy: readonly string[];
+  peckish: readonly string[];
+  despair: readonly string[];
+};
+
+const fishTexterVoices: Record<Exclude<FishTexter, "benny-fish">, FishTexterVoice> = {
+  // The starfish: slow, serene, spa-day mindfulness — until the flakes run out,
+  // when the serenity turns passive-aggressive.
+  starfish: {
+    label: "Starfish",
+    happy: [
+      "Namaste. The gravel is warm, the water is kind, and you fed us. Balance. — Starfish",
+      "Currently sunbathing on the big rock. Do not need anything. Just wanted you to know I am content. — Starfish",
+      "I have five arms and I am hugging you with all of them. — Starfish",
+      "Today's affirmation: I am fed, I am loved, I am very slowly crossing the tank. — Starfish",
+      "Breathe in. Breathe out. Someone did the dishes. Everything is as it should be. — Starfish",
+    ],
+    peckish: [
+      "Gentle reminder from your friendly echinoderm: the food flap has been quiet for a while. No pressure. Some pressure. — Starfish",
+      "I am practicing patience. I am practicing it a LOT today. — Starfish",
+      "The rock is warm. The belly is not full. Just an observation. — Starfish",
+      "Manifesting flakes. Manifesting harder. Could use a little help manifesting. — Starfish",
+    ],
+    despair: [
+      "I have been meditating on hunger for eleven hours. I have achieved nothing but hunger. — Starfish",
+      "Inner peace, they said. Nobody mentioned it would be an empty stomach. — Starfish",
+      "I moved three whole inches toward the food flap. It was worth it. It was closed. — Starfish",
+      "Serenity now. Flakes also now. Preferably flakes first. — Starfish",
+      "I can regrow an arm. I cannot regrow a dinner. Please. — Starfish",
+      "Sending calming energy to whoever is closest to the flake canister. Now sending stronger energy. — Starfish",
+      "Today's affirmation: I deserve to be fed. I am saying it out loud. Loudly. — Starfish",
+      "Om. Nom. That was going to be the sound. There was no nom. — Starfish",
+      "Five arms, zero flakes, one very disappointed starfish. — Starfish",
+      "I am at peace with everything except this specific, extremely fixable situation. — Starfish",
+    ],
+  },
+  // The danio: hyper little speedster, all caps and exclamation points, talks
+  // like a kid who just had three juice boxes.
+  danio: {
+    label: "Danio",
+    happy: [
+      "ZOOM ZOOM ZOOM!!! Best day!!! Who fed us?? YOU DID!!! LEGEND!!! — Danio",
+      "Did 400 laps of the tank before breakfast. Then breakfast HAPPENED. Amazing. — Danio",
+      "hi hi hi hi hi!!! just checking in!!! ok bye!!! zoom!!! — Danio",
+      "Race you to the filter!!! I win!!! I always win!!! I love you!!! — Danio",
+      "Full belly, fast fins, no notes. 10/10 day. — Danio",
+    ],
+    peckish: [
+      "hey. hey. hey. HEY. small question. is it snack time?? asking for me. — Danio",
+      "Slightly less zoom today. Would zoom more if fed. Just data. — Danio",
+      "I have laps to do and NO FUEL. This is a safety issue. — Danio",
+      "Not hungry hungry. Just... you know. Could eat. Could REALLY eat. — Danio",
+    ],
+    despair: [
+      "TOO WEAK TO ZOOM. Repeat: TOO WEAK TO ZOOM. — Danio",
+      "I tried to do a lap and I stopped halfway. HALFWAY. Do you know what that does to a danio?? — Danio",
+      "This is the danio. It is a food emergency. Please advise. Please advise QUICKLY. — Danio",
+      "SOS SOS SOS the flap is closed and my stripes are fading (emotionally). — Danio",
+      "I am swimming at REGULAR fish speed. It is humiliating. Feed me so I can be fast again. — Danio",
+      "Day 1 without snacks. Morale: bad. Speed: also bad. — Danio",
+      "ok ok ok not to panic but I AM panicking. FLAKES. NOW. PLEASE. THANK YOU. — Danio",
+      "The pufferfish said I'm being dramatic. THE PUFFERFISH. Feed me and I'll calm down. — Danio",
+      "Zero chores today, huh? Cool cool cool. Zero laps from me then. WE'RE EVEN. (I'm sad.) — Danio",
+      "If you feed us I will do a celebration lap SO FAST you won't even see it. Deal?? — Danio",
+    ],
+  },
+  // The lobster: gruff old sea captain, dad jokes, very proud of the claws,
+  // deeply suspicious of anyone holding a pot.
+  lobster: {
+    label: "Lobster",
+    happy: [
+      "Ahoy. Belly's full, claws are shiny, seas are calm. Carry on. — Lobster",
+      "Nothing to report from the ocean floor. Which is how I like it. Well done, crew. — Lobster",
+      "Rate this day two claws up. That's the maximum claws. — Lobster",
+      "Told the crab a joke about a boat. He didn't get it. You'd have gotten it. — Lobster",
+      "Good tide, good food, good family. A lobster asks for nothing more. — Lobster",
+    ],
+    peckish: [
+      "Captain's log: rations running low. Crew (that's you) advised. — Lobster",
+      "Not to be shellfish, but a bite to eat would be welcome. — Lobster",
+      "I have very large claws and nothing to hold with them. Think about that. — Lobster",
+      "Bit of a lull down here on the sand. Could be fixed with flakes. — Lobster",
+    ],
+    despair: [
+      "Captain's log, day one of the famine. Morale on the ocean floor: grim. — Lobster",
+      "I have weathered storms, nets and a very rude seagull. This empty flap is the worst of the lot. — Lobster",
+      "A lobster does not beg. A lobster merely observes, loudly, that he has not been fed. — Lobster",
+      "I'd shake my claw at you but I'm conserving energy. — Lobster",
+      "The crab and I have formed a union. Our one demand: dinner. — Lobster",
+      "Been on the bottom of the tank all day. Been at the bottom of my patience longer. — Lobster",
+      "They call it a food FLAP. Nothing has flapped in hours. False advertising. — Lobster",
+      "In my day, fish were fed twice a day and liked it. In my day was this morning. — Lobster",
+      "Not to be shellfish AGAIN, but I am literally starving down here. — Lobster",
+      "One chore. One little chore. And this old lobster will forgive everything. Probably. — Lobster",
+    ],
+  },
+};
+
+const fishTexterLabels: Record<FishTexter, string> = {
+  "benny-fish": "Benny",
+  starfish: "Starfish",
+  danio: "Danio",
+  lobster: "Lobster",
+};
+
+function fishTexterPoolForAquariumMood(texter: FishTexter, mood: AquariumMood): readonly string[] {
+  if (texter === "benny-fish") return bennyPoolForAquariumMood(mood);
+  const voice = fishTexterVoices[texter];
+  if (mood === "happy" || mood === "content") return voice.happy;
+  if (mood === "peckish") return voice.peckish;
+  return voice.despair;
+}
+
+function fishTexterDespairPool(texter: FishTexter): readonly string[] {
+  return texter === "benny-fish" ? bennyDespairMessages : fishTexterVoices[texter].despair;
+}
+
+// Which special fish are currently in the tank and allowed to text. Benny is
+// always eligible (he is the founder); the others only once they have hatched
+// and while they are still swimming.
+async function getEligibleFishTexters(db: D1Database): Promise<FishTexter[]> {
+  const { results } = await db
+    .prepare(
+      `SELECT DISTINCT species_id
+       FROM aquarium_creatures
+       WHERE taken_at IS NULL
+        AND species_id IN ('starfish', 'danio', 'lobster')`,
+    )
+    .all<{ species_id: string }>();
+  const present = new Set(results.map((row) => row.species_id));
+  const roster: FishTexter[] = ["benny-fish"];
+  for (const species of ["starfish", "danio", "lobster"] as const) {
+    if (present.has(species)) roster.push(species);
+  }
+  return roster;
+}
+
+// Round-robin: whoever texted least recently goes next (never-texted first,
+// in roster order). Looks at hunger, daily-mood and periscope-photo texts.
+async function chooseFishTexter(db: D1Database): Promise<FishTexter> {
+  const roster = await getEligibleFishTexters(db);
+  if (roster.length === 1) return roster[0];
+  const { results } = await db
+    .prepare(
+      `SELECT sender_species, MAX(created_at) AS last_sent
+       FROM fish_notification_history
+       WHERE status = 'sent'
+        AND notification_type IN ('hunger', 'daily_mood', 'periscope_photo', 'cat_sighting')
+       GROUP BY sender_species`,
+    )
+    .all<{ sender_species: string | null; last_sent: string }>();
+  const lastSent = new Map<string, string>();
+  for (const row of results) {
+    // Rows from before senders existed were all Benny.
+    lastSent.set(row.sender_species ?? "benny-fish", row.last_sent);
+  }
+  let pick: FishTexter = roster[0];
+  let pickTime = lastSent.get(pick) ?? "";
+  for (const texter of roster.slice(1)) {
+    const time = lastSent.get(texter) ?? "";
+    if (time < pickTime) {
+      pick = texter;
+      pickTime = time;
+    }
+  }
+  return pick;
+}
+
+function fishTexterImageMoodForAquariumMood(mood: AquariumMood) {
+  return bennyImageMoodForAquariumMood(mood);
+}
+
+function fishTexterMediaUrl(env: Env, texter: FishTexter, imageMood: BennyImageMood | null): string | null {
+  if (!imageMood) return null;
+  const base = env.PUBLIC_BASE_URL?.trim().replace(/\/+$/, "");
+  if (!base) return null;
+  return texter === "benny-fish" ? `${base}/api/fish-image/benny-${imageMood}.png` : `${base}/api/fish-image/${texter}-${imageMood}.png`;
+}
+
 // Local hours (householdTimeZone) during which the scheduled daily mood
-// message may fire: the 8pm cron tick sends it, and the 9pm tick acts as a
-// retry if the 8pm attempt failed outright.
+// message may fire: the 8pm cron tick sends it. (The 9pm tick used to be a
+// retry; since the 8:30pm household cutoff of 2026-10-27 it is quiet-blocked,
+// so a failed 8pm send is simply a missed night.)
 const dailyMoodSendHour = { from: 20, until: 22 } as const;
+
+// Jeremy, 2026-10-26: the family was getting four-ish "how the fish feel"
+// texts a day. Hard rule now: at most TWO chore-mood texts per household day,
+// both in the evening. One hunger nudge may go out between 5pm and 8pm (the
+// group text, or the per-kid accountability nudges, whichever fires first)
+// while there is still time to do something about it; then the 8pm check-in.
+// A day with chores done is just the one check-in.
+const hungerSendHour = { from: 17, until: 20 } as const;
+
+function isInsideHungerSendWindow(now = new Date()) {
+  const minutes = timeOfDayMinutes(localTimeOfDay(now));
+  return minutes >= hungerSendHour.from * 60 && minutes < hungerSendHour.until * 60;
+}
+
+/** Any hunger text (group or per-kid) already sent this household day claims the day's one hunger slot. */
+async function hungerTextAlreadySentToday(db: D1Database, now = new Date()) {
+  const [today] = getHouseholdDayWindows(1, now);
+  const row = await db
+    .prepare(
+      `SELECT id FROM fish_notification_history
+       WHERE notification_type = 'hunger' AND status = 'sent'
+        AND created_at >= ? AND created_at < ?
+       LIMIT 1`,
+    )
+    .bind(today.start, today.end)
+    .first<{ id: number }>();
+  return row !== null;
+}
+
+// "The Worm & Hook" (2026-08-16, per Jeremy): when the fish hook actually takes
+// a fish, the worm sends a smug four-line poem — the cheerful opposite of
+// Benny's despair. {species} is filled with the taken creature's name. Same
+// selection rule as Benny's pools: in order on the first pass, then random
+// with no back-to-back repeats.
+const wormHookPoems = [
+  "Nobody fed 'em, the tank got so still,\nso I dangled on down for a bite of my fill.\nOne {species} lighter — hey, don't look at me:\na chore or two, kids, and I'll let the rest be.\n— The Worm & Hook",
+  "Roses are red, the gravel is blue,\nthe fish were all hungry, and I was too.\nTook a {species} — came without fuss.\nFeed the tank, kids, or the next one's on us.\n— The Worm & Hook",
+  "Down came the hook, all shiny and slow,\nthe tank was starving (as you probably know).\nA {species} bit. Whoops. Now it's history.\nDishes tonight? That's the remedy.\n— The Worm & Hook",
+  "Twelve little fishies, then eleven, then ten…\nnobody's feeding, so I'm fishing again.\nOne {species} today — I'll be back around one,\nunless the chores get done. Then I'm done.\n— The Worm & Hook",
+  "I'm a worm on a hook, I don't ask for much:\nan empty food flap and a fish I can touch.\nGot a {species}! Thanks for nothing — the tank's still fine.\nFeed it by five, or I'm back on the line.\n— The Worm & Hook",
+  "Psst. It's me. The worm. Guess who's gone?\nOne {species}, hooked at the crack of yawn.\nThe rest are still swimming, all peckish and pale —\ndo a chore, and I'll stay off the trail.\n— The Worm & Hook",
+] as const;
+
+// Species the hook may take. Bottom dwellers, the jellyfish, Benny and (for
+// now) the seahorse are immune; the oldest of every species is always a
+// protected keeper, so the hook only ever culls duplicates.
+const hookableSpeciesIds = ["pufferfish", "clownfish", "angelfish"] as const;
+const hookableSpeciesSql = hookableSpeciesIds.map((species) => `'${species}'`).join(", ");
+// The hook is a crowd-control device: over this many active creatures every
+// extra fish adds hookCrowdingBonusPerFish to the per-cycle capture chance.
+const hookComfortablePopulation = 8;
+const hookCrowdingBonusPerFish = 0.06;
+const hookMaxCaptureChance = 0.6;
+// One fish a day, at most: after a take the hook stays polite for this long.
+const hookCaptureCooldownSql = "'-20 hours'";
 
 const rewardMessageTemplates = {
   tier1: ["🐟🙏🫧", "🐠✨🙏", "🐡💋🫧", "🐟🙏💖", "🐠🫧✨"],
@@ -688,6 +1046,7 @@ function getAquariumMoodDebug(
       day_hunger_hour: aquariumDayHungerHour,
       mood_rank: aquariumMoodRank,
       participation_cap_enabled: true,
+      participation_window_days: aquariumParticipationWindowDays,
     },
     overrides: {
       everything_good_active: everythingGoodActive,
@@ -812,6 +1171,10 @@ type FishNotificationRecordOptions = {
   providerErrorCode?: string | null;
   providerErrorMessage?: string | null;
   diagnosticContext?: unknown;
+  // Which /api/fish-image/<name>.png rode along as MMS media (e.g. "hook-clownfish").
+  imageName?: string | null;
+  // Which special fish "sent" the text (benny-fish, starfish, danio, lobster).
+  senderSpecies?: string | null;
 };
 
 type FishNotificationResult = {
@@ -832,6 +1195,19 @@ type CurrentModeNotificationResult = FishNotificationResult & {
 
 type DailyMoodNotificationResult = FishNotificationResult & {
   aquariumMood: AquariumMood | null;
+};
+
+type EveningEditionOverrides = {
+  series?: EveningSeries;
+  tier?: EveningTier;
+  art?: boolean;
+};
+
+type EveningEditionResult = DailyMoodNotificationResult & {
+  series: EveningSeries | null;
+  tier: EveningTier | null;
+  lineKey: string | null;
+  imageName: string | null;
 };
 
 type ScheduledHungerNotificationResult = FishNotificationResult & {
@@ -1105,6 +1481,45 @@ async function getLastSentNotification(
     .first<FishNotificationHistoryRow>();
 }
 
+async function getLastSentFishVoiceNotification(db: D1Database, mood: FishHungerMood) {
+  return db
+    .prepare(
+      `SELECT id, message_body, created_at
+       FROM fish_notification_history
+       WHERE status = 'sent'
+        AND message_body IS NOT NULL
+        AND notification_type IN ('hunger', 'daily_mood')
+        AND mood = ?
+       ORDER BY datetime(created_at) DESC, id DESC
+       LIMIT 1`,
+    )
+    .bind(mood)
+    .first<FishNotificationHistoryRow>();
+}
+
+// Claims the current household hour for the SMS jobs. Cloudflare cron delivery
+// is at-least-once and two cron expressions can land on the same minute, so
+// two scheduled invocations may run concurrently; only the one whose single
+// atomic upsert changes the row gets to send. Returns false if this hour was
+// already claimed.
+async function claimFishSmsTick(db: D1Database, now = new Date()) {
+  const { year, month, day } = localDateParts(now);
+  const hour = localTimeOfDay(now).slice(0, 2);
+  const slot = `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}T${hour}`;
+  const result = await db
+    .prepare(
+      `INSERT INTO app_settings (key, value, updated_at)
+       VALUES ('fish_sms_last_tick', ?, datetime('now'))
+       ON CONFLICT(key) DO UPDATE SET
+         value = excluded.value,
+         updated_at = excluded.updated_at
+       WHERE app_settings.value < excluded.value`,
+    )
+    .bind(slot)
+    .run();
+  return (result.meta?.changes ?? 0) > 0;
+}
+
 function getCooldownHours(type: FishNotificationType, mood: FishHungerMood | null) {
   if (type === "tank_success") return 24;
   if (type === "hunger" && mood && mood !== "happy") return hungerCooldownHours[mood];
@@ -1155,9 +1570,6 @@ async function chooseBennyPoolMessage(
   return eligible[randomInteger(eligible.length)];
 }
 
-async function chooseBennyDespairMessage(db: D1Database, lastMessage: string | null): Promise<string> {
-  return chooseBennyPoolMessage(db, bennyDespairMessages, lastMessage);
-}
 
 function bennyPoolForAquariumMood(mood: AquariumMood): readonly string[] {
   if (mood === "happy" || mood === "content") return bennyHappyMessages;
@@ -1174,13 +1586,6 @@ function bennyImageMoodForHungerMood(mood: FishHungerMood): BennyImageMood | nul
   return null;
 }
 
-function bennyMediaUrlForHungerMood(env: Env, mood: FishHungerMood | null): string | null {
-  if (!mood) return null;
-  const base = env.PUBLIC_BASE_URL?.trim().replace(/\/+$/, "");
-  if (!base) return null;
-  const imageMood = bennyImageMoodForHungerMood(mood);
-  return imageMood ? `${base}/api/fish-image/benny-${imageMood}.png` : null;
-}
 
 // Maps a tank mood to the BennyFish art mood for the daily mood MMS. Content
 // shares the happy art (same message pool, same cheerful face).
@@ -1192,11 +1597,6 @@ function bennyImageMoodForAquariumMood(mood: AquariumMood): BennyImageMood {
   return "sad";
 }
 
-function bennyMediaUrlForAquariumMood(env: Env, mood: AquariumMood): string | null {
-  const base = env.PUBLIC_BASE_URL?.trim().replace(/\/+$/, "");
-  if (!base) return null;
-  return `${base}/api/fish-image/benny-${bennyImageMoodForAquariumMood(mood)}.png`;
-}
 
 const isAquariumMoodValue = (value: unknown): value is AquariumMood =>
   value === "happy" || value === "content" || value === "peckish" || value === "hungry" || value === "very_hungry" || value === "sad";
@@ -1348,12 +1748,19 @@ async function getSmsRecipientState(env: Env, options: SmsRecipientOptions = {})
   const testMode = await isTestModeEnabled(env);
   const testNumber = env.SMS_TEST_NUMBER?.trim() || "+13105035221";
   const localTime = localTimeOfDay();
+  // Household-wide blocks (workdayQuiet.ts): Mon-Fri 9-3, and every night from
+  // 8:30pm. Nothing texts through either, whatever a member's own window says.
+  const householdQuiet = isInsideHouseholdQuietHours();
 
   if (testMode) {
+    // The household blocks apply in test mode too (the test number is a real
+    // phone); only the explicit parent "send test text" button (onlyAdults)
+    // goes through.
+    const blocked = householdQuiet && !options.onlyAdults;
     return {
-      recipients: [testNumber],
+      recipients: blocked ? [] : [testNumber],
       configuredFishTextRecipientCount: 1,
-      quietHoursBlockedRecipientCount: 0,
+      quietHoursBlockedRecipientCount: blocked ? 1 : 0,
       completedTodayBlockedRecipientCount: 0,
       localTime,
       timeZone: householdTimeZone,
@@ -1391,7 +1798,7 @@ async function getSmsRecipientState(env: Env, options: SmsRecipientOptions = {})
 
     configuredRecipients.add(phoneNumber);
 
-    if (!isInsideFishTextWindow(localTime, startTime, stopTime)) {
+    if (householdQuiet || !isInsideFishTextWindow(localTime, startTime, stopTime)) {
       quietHoursBlockedRecipientCount += 1;
       continue;
     }
@@ -1432,9 +1839,9 @@ async function getSmsRecipientState(env: Env, options: SmsRecipientOptions = {})
     .filter((number) => number.length > 0))];
 
   return {
-    recipients: fallbackRecipients,
+    recipients: householdQuiet ? [] : fallbackRecipients,
     configuredFishTextRecipientCount: fallbackRecipients.length,
-    quietHoursBlockedRecipientCount: 0,
+    quietHoursBlockedRecipientCount: householdQuiet ? fallbackRecipients.length : 0,
     completedTodayBlockedRecipientCount: 0,
     localTime,
     timeZone: householdTimeZone,
@@ -1725,8 +2132,8 @@ async function recordFishNotification(
       `INSERT INTO fish_notification_history
         (notification_type, mood, hunger_score, message_body, recipient_member_id, recipient_phone_number, provider_message_id, status, reason, error_message,
          provider_status, provider_status_code, provider_error_code, provider_error_message, diagnostic_context, chore_date, completed_chores_today,
-         fish_mood_at_send_time, chore_points, fish_mood_modifier, final_reward_score)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         fish_mood_at_send_time, chore_points, fish_mood_modifier, final_reward_score, image_name, sender_species)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .bind(
       type,
@@ -1750,6 +2157,8 @@ async function recordFishNotification(
       options.chorePoints ?? null,
       options.fishMoodModifier ?? null,
       options.finalRewardScore ?? null,
+      options.imageName ?? null,
+      options.senderSpecies ?? null,
     )
     .run();
 }
@@ -1762,7 +2171,13 @@ async function sendFishNotification(
   mood: FishHungerMood | null = null,
 ): Promise<FishNotificationResult> {
   const cooldownHours = getCooldownHours(type, mood);
-  const lastSentForCooldown = await getLastSentNotification(env.DB, type, mood);
+  // The evening daily-mood text carries the same despair line + art as a
+  // hunger text, so it counts toward the hunger cooldown for that mood.
+  // Otherwise the 8pm tick sends a daily-mood despair text AND a hunger
+  // despair text back to back.
+  const lastSentForCooldown = type === "hunger" && mood
+    ? await getLastSentFishVoiceNotification(env.DB, mood)
+    : await getLastSentNotification(env.DB, type, mood);
 
   if (isInsideCooldown(lastSentForCooldown, cooldownHours)) {
     await recordFishNotification(env.DB, type, mood, hungerScore, null, null, null, "skipped", "cooldown");
@@ -1772,13 +2187,20 @@ async function sendFishNotification(
   const lastSentMessage = await getLastSentNotification(env.DB);
   const selectionMode: FishMessageSelectionMode = env.FISH_MESSAGE_MODE === "escalation" ? "escalation" : "random";
   const useBennyDespair = BENNY_DESPAIR_MODE && type === "hunger" && mood !== null && mood !== "happy";
-  // Despair mode preserves the existing 1.5% rare_humorous easter egg roll.
+  // Hunger texts rotate through the special fish that are in the tank; each
+  // fish complains in its own voice. Despair mode preserves the existing 1.5%
+  // rare_humorous easter egg roll.
+  const texter: FishTexter = type === "hunger" ? await chooseFishTexter(env.DB) : "benny-fish";
   const message = useBennyDespair
     ? randomPercent() < 1.5
       ? chooseEmojiFromPool(fishEmojiPools.rare_humorous, lastSentMessage?.message_body ?? null)
-      : await chooseBennyDespairMessage(env.DB, lastSentMessage?.message_body ?? null)
+      : await chooseBennyPoolMessage(env.DB, fishTexterDespairPool(texter), lastSentMessage?.message_body ?? null)
     : chooseFishMessage(type, mood, hungerScore, lastSentMessage?.message_body ?? null, selectionMode);
-  const mediaUrl = type === "hunger" ? bennyMediaUrlForHungerMood(env, mood) : null;
+  const hungerImageMood = type === "hunger" && mood ? bennyImageMoodForHungerMood(mood) : null;
+  const mediaUrl = fishTexterMediaUrl(env, texter, hungerImageMood);
+  const senderRecordOptions: FishNotificationRecordOptions = type === "hunger"
+    ? { senderSpecies: texter, imageName: hungerImageMood ? `${texter === "benny-fish" ? "benny" : texter}-${hungerImageMood}` : null }
+    : {};
   const recipientOptions: SmsRecipientOptions = {
     onlyMembersWithoutChoresToday: type === "test" ? false : shouldTextOnlyMembersWithoutChoresToday(type, mood),
     onlyAdults: type === "test",
@@ -1799,6 +2221,7 @@ async function sendFishNotification(
         "sent",
         reason,
         {
+          ...senderRecordOptions,
           providerStatus: result.providerStatus,
           diagnosticContext: {
             sms: await getSmsConfigDiagnostics(env, recipientOptions),
@@ -2026,6 +2449,10 @@ async function runIndividualHungerAccountabilityNotifications(
   for (const streak of streaks) {
     if (streak.zeroChoreStreak < 2) continue;
     if (await alreadySentIndividualHungerTextToday(env.DB, streak.memberId)) continue;
+    // The day's one hunger slot: a group text earlier (or another kid's nudge
+    // sent as part of this same run) means nobody else hears about it today.
+    // Nudges within a single run do all go out — one per kid, same minute.
+    if (results.length === 0 && (await hungerTextAlreadySentToday(env.DB))) break;
 
     results.push(
       await sendIndividualHungerAccountabilityText(
@@ -2310,11 +2737,10 @@ async function runFishHungerNotification(env: Env, reason = "scheduled"): Promis
   }
 
   // Peckish is quiet (matching the tank's stoic peckish vocals): texts only go
-  // out once the tank drops BELOW peckish — hungry, very_hungry, or sad — and
-  // then on the standard cadence: hourly cron gated by the per-mood cooldowns
-  // (12h/6h/3h). Cooldowns are tracked per mood, so a further drop (e.g. hungry
-  // → very_hungry) texts promptly on the next cron tick. The old 20%-per-tick
-  // peckish path is soft-commented below.
+  // out once the tank drops BELOW peckish — hungry, very_hungry, or sad. Since
+  // 2026-10-26 that is at most ONE text a day, in the 5-8pm window (the
+  // per-mood cooldowns 12h/6h/3h still apply underneath but rarely matter).
+  // The old 20%-per-tick peckish path is soft-commented below.
   // if (mood === "slightly_hungry" && randomPercent() >= 20) { ... reason: "slightly_hungry_probability" ... }
   if (mood === "slightly_hungry") {
     return {
@@ -2331,8 +2757,45 @@ async function runFishHungerNotification(env: Env, reason = "scheduled"): Promis
     };
   }
 
+  // Evening only, once a day (see hungerSendHour). Scheduled ticks outside
+  // the window skip silently; the parent "run now" button still works.
+  if (reason === "scheduled" && !isInsideHungerSendWindow()) {
+    return {
+      sent: false,
+      skipped: true,
+      reason: "outside_evening_window",
+      type: "hunger",
+      mood,
+      hungerScore,
+      message: null,
+      aquariumMood,
+      calculation: notificationCalculation,
+      individualAccountability: [],
+    };
+  }
+  if (reason === "scheduled" && (await hungerTextAlreadySentToday(env.DB))) {
+    return {
+      sent: false,
+      skipped: true,
+      reason: "daily_hunger_limit",
+      type: "hunger",
+      mood,
+      hungerScore,
+      message: null,
+      aquariumMood,
+      calculation: notificationCalculation,
+      individualAccountability: [],
+    };
+  }
+
   const result = await sendFishNotification(env, "hunger", reason, hungerScore, mood);
-  const individualAccountability = await runIndividualHungerAccountabilityNotifications(env, notificationCalculation);
+  // The per-child accountability nudge waits for a tick where the group hunger
+  // text did NOT go out, so nobody gets two hungry-fish texts at the same
+  // minute (in test mode every text lands on the one test number). It is
+  // still once per child per day; it just arrives an hour later.
+  const individualAccountability = result.sent
+    ? []
+    : await runIndividualHungerAccountabilityNotifications(env, notificationCalculation);
   return { ...result, aquariumMood, calculation: notificationCalculation, individualAccountability };
 }
 
@@ -2400,17 +2863,22 @@ async function runDailyBennyMoodMessage(env: Env, reason = "scheduled"): Promise
   const mood = fishHungerMoodForAquariumMood(aquariumMood);
   const hungerScore = hungerScoreForAquariumMood(aquariumMood);
   const lastSentMessage = await getLastSentNotification(env.DB);
+  // The evening check-in rotates through the special fish in the tank.
+  const texter = await chooseFishTexter(env.DB);
   const message = await chooseBennyPoolMessage(
     env.DB,
-    bennyPoolForAquariumMood(aquariumMood),
+    fishTexterPoolForAquariumMood(texter, aquariumMood),
     lastSentMessage?.message_body ?? null,
   );
-  const mediaUrl = bennyMediaUrlForAquariumMood(env, aquariumMood);
+  const imageMood = fishTexterImageMoodForAquariumMood(aquariumMood);
+  const mediaUrl = fishTexterMediaUrl(env, texter, imageMood);
   const recipientOptions: SmsRecipientOptions = {};
   const recordOptions: FishNotificationRecordOptions = {
     choreDate: calendar.todayDate,
     completedChoresToday: participation.todayChildCount,
     fishMoodAtSendTime: aquariumMood,
+    senderSpecies: texter,
+    imageName: `${texter === "benny-fish" ? "benny" : texter}-${imageMood}`,
   };
 
   try {
@@ -2485,6 +2953,273 @@ async function runDailyBennyMoodMessage(env: Env, reason = "scheduled"): Promise
   }
 }
 
+// ---------------------------------------------------------------------------
+// The Evening Edition (2026-11-24, per Jeremy: "completely new text message
+// reminders... retire all the ones that we have right now"). While this flag
+// is on, the scheduled evening texts - the 5-8pm hunger nudge (group and
+// per-kid) and the 8pm Benny/fish-voice mood check-in - no longer go out.
+// ONE text an evening goes out instead, from one of four series that each hold
+// the slot for a week (worker/src/eveningEdition.ts). Event texts (Worm &
+// Hook, Nemo-Cam) are untouched. The old code is left in place ("soft
+// retired"): flipping this flag to false restores it exactly.
+const EVENING_EDITION_MODE = true;
+
+// Jeremy, 2026-11-24: "double check that only one message goes out like this
+// per day." The 8pm per-kid reward thank-you would be a second scheduled text
+// on any day a child did a chore, so it is off while the Evening Edition runs
+// (good-day editions already name the day's hero). Set to true to bring the
+// thank-you back alongside the edition.
+const EVENING_EDITION_KEEPS_REWARD_THANK_YOU = false;
+
+// The 6pm cron tick sends it - late enough to know how the day went, early
+// enough that a "zero chores" edition can still be fixed before the 8:30pm
+// text cutoff. The 7pm tick is the retry if 6pm failed or was skipped.
+const eveningEditionSendHour = { from: 18, until: 20 } as const;
+
+const eveningSeriesSql = eveningSeriesIds.map((series) => `'${series}'`).join(", ");
+
+type EveningEditionHistory = {
+  /** Household date of the first scheduled edition ever sent: day one of the weekly rotation. */
+  firstEditionDate: string | null;
+  rows: Array<{ series: EveningSeries; lineKey: string | null; imageName: string | null; lastId: number }>;
+};
+
+// One grouped read: which lines and pictures each series has already sent, and
+// the date the edition first went out (the anchor for the weekly rotation -
+// manual previews do not move it). The line key lives in diagnostic_context so
+// the history table needs no new column.
+async function getEveningEditionHistory(db: D1Database): Promise<EveningEditionHistory> {
+  const { results } = await db
+    .prepare(
+      `SELECT
+        sender_species,
+        json_extract(diagnostic_context, '$.eveningEdition.lineKey') AS line_key,
+        image_name,
+        MAX(id) AS last_id,
+        MIN(CASE WHEN reason = 'scheduled' THEN chore_date END) AS first_scheduled_date
+       FROM fish_notification_history
+       WHERE notification_type = 'daily_mood'
+        AND status = 'sent'
+        AND sender_species IN (${eveningSeriesSql})
+       GROUP BY sender_species, line_key, image_name`,
+    )
+    .all<{ sender_species: string; line_key: string | null; image_name: string | null; last_id: number; first_scheduled_date: string | null }>();
+
+  const history: EveningEditionHistory = { firstEditionDate: null, rows: [] };
+  for (const row of results) {
+    if (!isEveningSeries(row.sender_species)) continue;
+    history.rows.push({ series: row.sender_species, lineKey: row.line_key, imageName: row.image_name, lastId: row.last_id });
+    if (row.first_scheduled_date && (history.firstEditionDate === null || row.first_scheduled_date < history.firstEditionDate)) {
+      history.firstEditionDate = row.first_scheduled_date;
+    }
+  }
+  return history;
+}
+
+// Today's real chore data for the {hero} / {chore} / {done} tokens.
+async function getEveningFacts(db: D1Database, calendar: HouseholdCalendar, tier: EveningTier): Promise<EveningFacts> {
+  const { results } = await db
+    .prepare(
+      `SELECT ${publicMemberNameSql("fm")} AS member_name, COUNT(*) AS completed
+       FROM chore_completions cc
+       JOIN family_members fm ON fm.id = cc.completed_by_member_id
+       WHERE cc.completed_at >= ?
+        AND cc.completed_at < ?
+       GROUP BY fm.id
+       ORDER BY completed DESC, MIN(cc.completed_at)
+       LIMIT 20`,
+    )
+    .bind(calendar.todayStart, calendar.todayEnd)
+    .all<{ member_name: string | null; completed: number }>();
+
+  const done = results.reduce((total, row) => total + Number(row.completed ?? 0), 0);
+  const hero = eveningTokenValue(results[0]?.member_name, eveningHeroMaxLength);
+
+  // Only the "not finished yet" editions name an undone chore.
+  let chore: string | null = null;
+  if (tier !== "good") {
+    const body = (await (await listChores(db)).json()) as { chores: Array<{ name?: unknown; is_due?: unknown }> };
+    const due = body.chores
+      .filter((entry) => entry.is_due === 1)
+      .map((entry) => eveningTokenValue(typeof entry.name === "string" ? entry.name : null, eveningChoreMaxLength))
+      .filter((name): name is string => name !== null);
+    if (due.length > 0) chore = due[randomInteger(due.length)];
+  }
+
+  return { hero, chore, done };
+}
+
+function eveningArtMediaUrl(env: Env, imageName: string | null): string | null {
+  if (!imageName) return null;
+  const base = env.PUBLIC_BASE_URL?.trim().replace(/\/+$/, "");
+  return base ? `${base}/api/fish-image/${imageName}.png` : null;
+}
+
+// The tank's "message in a bottle" (frontend tankGameRules.ts): when a kid pulls
+// the cork, the note inside is a line from THIS WEEK's Evening Edition series
+// for how today is going, so the texts and the tank are one world. Read-only:
+// it sends nothing and does not mark the line as used. Asked for once per
+// bottle (a few times a day at most), never on the polled /api/aquarium path.
+const bottleNoteHeadings: Record<EveningSeries, string> = {
+  "tank-times": "The Tank Times",
+  postcards: "A postcard from Benny",
+  reviews: "Tank Reviews",
+  detective: "From the desk of Det. Lobster",
+};
+
+async function getBottleNote(db: D1Database) {
+  const calendar = getHouseholdCalendar();
+  const state = await getAquariumState(db);
+  const participation = await getTodayAquariumParticipation(db, calendar);
+  const tier = eveningTierForMood(getAquariumMood(state, participation));
+  const history = await getEveningEditionHistory(db);
+  const series = eveningSeriesForDay(history.firstEditionDate, calendar.todayDate);
+  const facts = await getEveningFacts(db, calendar, tier);
+  const pool = eveningEditionLines[series][tier];
+  const eligible = pool.filter((line) => eveningLineIsEligible(line, facts));
+  const choices = eligible.length > 0 ? eligible : pool;
+  const text = fillEveningLine(choices[randomInteger(choices.length)], facts);
+  return json({ ok: true, note: { heading: bottleNoteHeadings[series], text, series, tier } });
+}
+
+// One text per household day to everyone opted in. Manual runs (the parent
+// "run now" button / admin API) bypass the send window and the once-a-day
+// slot, and may force a series, a tier and whether the picture rides along:
+//   POST /api/admin/fish-notifications/daily-mood/run?series=detective&tier=bad&art=1
+async function runEveningEdition(env: Env, reason = "scheduled", overrides: EveningEditionOverrides = {}): Promise<EveningEditionResult> {
+  const manual = reason !== "scheduled";
+  const localHour = Math.floor(timeOfDayMinutes(localTimeOfDay()) / 60);
+  const nothing = { series: null, tier: null, lineKey: null, imageName: null } as const;
+
+  if (!manual && (localHour < eveningEditionSendHour.from || localHour >= eveningEditionSendHour.until)) {
+    return { sent: false, skipped: true, reason: "outside_daily_window", type: "daily_mood", mood: null, hungerScore: 0, message: null, aquariumMood: null, ...nothing };
+  }
+
+  const calendar = getHouseholdCalendar();
+
+  if (!manual) {
+    const alreadySent = await env.DB
+      .prepare(
+        `SELECT id
+         FROM fish_notification_history
+         WHERE notification_type = 'daily_mood'
+          AND status = 'sent'
+          AND reason = 'scheduled'
+          AND chore_date = ?
+         LIMIT 1`,
+      )
+      .bind(calendar.todayDate)
+      .first<{ id: number }>();
+
+    if (alreadySent) {
+      return { sent: false, skipped: true, reason: "already_sent_today", type: "daily_mood", mood: null, hungerScore: 0, message: null, aquariumMood: null, ...nothing };
+    }
+  }
+
+  const state = await getAquariumState(env.DB);
+  const participation = await getTodayAquariumParticipation(env.DB, calendar);
+  const aquariumMood = getAquariumMood(state, participation);
+  const mood = fishHungerMoodForAquariumMood(aquariumMood);
+  const hungerScore = hungerScoreForAquariumMood(aquariumMood);
+
+  const history = await getEveningEditionHistory(env.DB);
+  const series = overrides.series ?? eveningSeriesForDay(history.firstEditionDate, calendar.todayDate);
+  const tier = overrides.tier ?? eveningTierForMood(aquariumMood);
+  const facts = await getEveningFacts(env.DB, calendar, tier);
+
+  const seriesRows = history.rows.filter((row) => row.series === series);
+  const usedKeys = new Set(seriesRows.map((row) => row.lineKey).filter((key): key is string => key !== null));
+  const lastRow = seriesRows.reduce<(typeof seriesRows)[number] | null>((latest, row) => (latest === null || row.lastId > latest.lastId ? row : latest), null);
+  const line = pickEveningLine(series, tier, usedKeys, lastRow?.lineKey ?? null, facts, randomInteger);
+
+  // The picture: notable nights only, unless a manual run says otherwise.
+  const tierArt: EveningArtTier | null = tier === "good" ? "good" : tier === "bad" ? "bad" : null;
+  const artTier: EveningArtTier | null =
+    overrides.art === false ? null
+    : overrides.art === true ? (tierArt ?? "bad")
+    : overrides.tier ? tierArt
+    : eveningArtTierForMood(aquariumMood);
+  let imageName: string | null = null;
+  if (artTier) {
+    const prefix = `evening-${series}-${artTier}-`;
+    const lastArt = seriesRows
+      .filter((row) => row.imageName?.startsWith(prefix))
+      .reduce<(typeof seriesRows)[number] | null>((latest, row) => (latest === null || row.lastId > latest.lastId ? row : latest), null);
+    imageName = eveningArtName(series, artTier, pickEveningArtVariant(lastArt?.imageName ?? null, series, artTier));
+  }
+  const mediaUrl = eveningArtMediaUrl(env, imageName);
+  if (!mediaUrl) imageName = null;
+
+  const message = line.message;
+  const edition = { series, tier, lineKey: line.key, imageName };
+  const eveningContext = { ...edition, facts };
+  const recipientOptions: SmsRecipientOptions = {};
+  const recordOptions: FishNotificationRecordOptions = {
+    choreDate: calendar.todayDate,
+    completedChoresToday: participation.todayChildCount,
+    fishMoodAtSendTime: aquariumMood,
+    senderSpecies: series,
+    imageName,
+  };
+
+  try {
+    const results = await sendTwilioSms(env, message, recipientOptions, mediaUrl ? [mediaUrl] : []);
+    const smsDiagnostics = await getSmsConfigDiagnostics(env, recipientOptions);
+
+    for (const result of results) {
+      await recordFishNotification(env.DB, "daily_mood", mood, hungerScore, message, result.recipient, result.providerMessageId, "sent", reason, {
+        ...recordOptions,
+        providerStatus: result.providerStatus,
+        diagnosticContext: {
+          eveningEdition: eveningContext,
+          sms: smsDiagnostics,
+          provider: { recipient: result.recipient, twilioStatus: result.providerStatus },
+        },
+      });
+    }
+
+    return { sent: true, skipped: false, reason, type: "daily_mood", mood, hungerScore, message, aquariumMood, ...edition };
+  } catch (error) {
+    if (error instanceof SmsQuietHoursError) {
+      await recordFishNotification(env.DB, "daily_mood", mood, hungerScore, message, null, null, "skipped", "quiet_hours", {
+        ...recordOptions,
+        diagnosticContext: { eveningEdition: eveningContext, sms: error.diagnostics },
+      });
+      return { sent: false, skipped: true, reason: "quiet_hours", type: "daily_mood", mood, hungerScore, message, aquariumMood, diagnostics: error.diagnostics, ...edition };
+    }
+
+    const failure = smsFailureDetails(error);
+    await recordFishNotification(env.DB, "daily_mood", mood, hungerScore, message, null, null, "failed", reason, {
+      ...recordOptions,
+      errorMessage: failure.errorMessage,
+      providerStatus: failure.providerStatus,
+      providerStatusCode: failure.providerStatusCode,
+      providerErrorCode: failure.providerErrorCode,
+      providerErrorMessage: failure.providerErrorMessage,
+      diagnosticContext: { eveningEdition: eveningContext, failure: failure.diagnosticContext },
+    });
+    return { sent: false, skipped: false, reason: "failed", type: "daily_mood", mood, hungerScore, message, aquariumMood, errorMessage: failure.errorMessage, ...edition };
+  }
+}
+
+// A child only counts toward the participation cap once they are actually in
+// the chore system: at least one completion (any chore) in the last
+// aquariumParticipationWindowDays. Without this, a child member who has never
+// recorded a chore (added 2026-08-17, zero completions three weeks later) made
+// "happy" mathematically impossible and "content" need every other kid on the
+// same day — so the mystery chest only ever coughed up the old boot. A child
+// who starts doing chores joins the cap automatically; one who stops for a
+// fortnight drops out of it. Cheap on the polled path: the EXISTS probe is a
+// seek on idx_chore_completions_member_completed_at per active child (see
+// worker/test/readCost.test.mjs).
+const aquariumParticipationWindowDays = 14;
+
+function aquariumParticipationWindowStart(calendar: HouseholdCalendar): string {
+  const startMs = Date.parse(`${calendar.todayStart.replace(" ", "T")}Z`);
+  if (Number.isNaN(startMs)) return calendar.todayStart;
+  return utcTimestamp(new Date(startMs - aquariumParticipationWindowDays * 86_400_000));
+}
+
 async function getTodayAquariumParticipation(db: D1Database, calendar: HouseholdCalendar): Promise<AquariumParticipation> {
   const [completionRow, childRow] = await Promise.all([
     db
@@ -2505,10 +3240,16 @@ async function getTodayAquariumParticipation(db: D1Database, calendar: Household
     db
       .prepare(
         `SELECT COUNT(*) AS activeChildCount
-         FROM family_members
-         WHERE active = 1
-          AND member_type = 'child'`,
+         FROM family_members fm
+         WHERE fm.active = 1
+          AND fm.member_type = 'child'
+          AND EXISTS (
+            SELECT 1 FROM chore_completions cc
+            WHERE cc.completed_by_member_id = fm.id
+              AND cc.completed_at >= ?
+          )`,
       )
+      .bind(aquariumParticipationWindowStart(calendar))
       .first<{ activeChildCount: number }>(),
   ]);
 
@@ -2530,12 +3271,16 @@ async function getCurrentAquariumMood(db: D1Database) {
 async function getFishTextActiveUntil(db: D1Database) {
   const row = await db
     .prepare(
+      // created_at is stored as 'YYYY-MM-DD HH:MM:SS', so it compares and sorts
+      // correctly as plain text. Wrapping it in datetime() hid it from
+      // idx_fish_notification_history_created and turned this into a full scan
+      // of the whole texting log on every poll.
       `SELECT datetime(created_at, '+60 seconds') AS active_until
        FROM fish_notification_history
        WHERE status = 'sent'
         AND message_body IS NOT NULL
-        AND datetime(created_at) >= datetime('now', '-60 seconds')
-       ORDER BY datetime(created_at) DESC, id DESC
+        AND created_at >= datetime('now', '-60 seconds')
+       ORDER BY created_at DESC, id DESC
        LIMIT 1`,
     )
     .first<FishTextActiveRow>();
@@ -2695,6 +3440,8 @@ type FishNotificationLogRow = {
   chore_date: string | null;
   completed_chores_today: number | null;
   fish_mood_at_send_time: string | null;
+  image_name: string | null;
+  sender_species: string | null;
   recipient_name: string | null;
 };
 
@@ -2750,6 +3497,8 @@ async function listFishNotificationLog(db: D1Database, limit: number, offset: nu
           h.chore_date,
           h.completed_chores_today,
           h.fish_mood_at_send_time,
+          h.image_name,
+          h.sender_species,
           ${publicMemberNameSql("m")} AS recipient_name
          FROM fish_notification_history h
          LEFT JOIN family_members m ON m.id = h.recipient_member_id
@@ -2808,6 +3557,16 @@ async function listFishNotificationLog(db: D1Database, limit: number, offset: nu
       hunger_score: row.hunger_score,
       completed_chores_today: row.completed_chores_today,
       image_mood: bennyImageMoodForHistoryRow(row),
+      // Full image name for the parent log: hook posters carry it explicitly;
+      // Benny rows derive it from their mood so old rows keep their art.
+      // Evening Edition rows are text-only unless they recorded a picture.
+      image_name: row.image_name ?? (isEveningSeries(row.sender_species) ? null : bennyImageMoodForHistoryRow(row) ? `benny-${bennyImageMoodForHistoryRow(row)}` : null),
+      sender_species: row.sender_species ?? (row.notification_type === "hook_capture" ? "worm-hook" : "benny-fish"),
+      sender_label: isEveningSeries(row.sender_species)
+        ? eveningSeriesLabels[row.sender_species]
+        : row.sender_species && row.sender_species in fishTexterLabels
+        ? fishTexterLabels[row.sender_species as FishTexter]
+        : row.notification_type === "hook_capture" ? "The Worm & Hook" : "Benny",
       recipient_name: row.recipient_name,
       recipient_phone_masked: maskPhoneNumber(row.recipient_phone_number),
       provider_message_id: row.provider_message_id,
@@ -2822,6 +3581,16 @@ async function listFishNotificationLog(db: D1Database, limit: number, offset: nu
 }
 
 async function ensureAquarium(db: D1Database) {
+  // This is first-run bootstrap, but it used to run on every single request —
+  // and SQLite evaluates a VALUES subquery even when OR IGNORE discards the
+  // row, so `COUNT(*) FROM chore_completions` scanned the whole table on every
+  // poll. The primary-key probe below costs one row instead.
+  const existing = await db
+    .prepare(`SELECT 1 AS present FROM aquarium_state WHERE id = 1`)
+    .first<{ present: number }>();
+
+  if (existing) return;
+
   const calendar = getHouseholdCalendar();
   await db
     .prepare(
@@ -2915,6 +3684,13 @@ async function applyAquariumMaintenance(db: D1Database, env?: Env) {
     await sendFishNotification(env, "fish_growth", "fish_growth");
   }
 
+  await hatchDueEggs(db);
+}
+
+// Pop any egg whose scheduled hatch minute has arrived. Split out of
+// maintenance so the cron can run it on its own during the 6-8pm window
+// without also touching food, growth or mood.
+export async function hatchDueEggs(db: D1Database) {
   const pendingEggs = await db
     .prepare(
       `SELECT id, species_id
@@ -2977,7 +3753,14 @@ async function getAquariumState(db: D1Database, env?: Env) {
         panic_mode,
         panic_chores_needed,
         panic_expires_at,
-        everything_good_until
+        everything_good_until,
+        turtle_phase,
+        turtle_progress,
+        turtle_progress_at,
+        turtle_phase_since,
+        turtle_next_start_at,
+        turtle_pearl_waiting,
+        turtle_crossings
        FROM aquarium_state
        WHERE id = 1`,
     )
@@ -2990,7 +3773,334 @@ async function getAquariumState(db: D1Database, env?: Env) {
   return state;
 }
 
-async function listAquarium(db: D1Database, env?: Env) {
+type AquariumLeaderboardRange = "today" | "yesterday" | "allTime";
+
+function isAquariumLeaderboardRange(value: string): value is AquariumLeaderboardRange {
+  return value === "today" || value === "yesterday" || value === "allTime";
+}
+
+// One shape, three ranges. "allTime" has no date bounds, so it counts every
+// completion the family has ever recorded — fine on demand, ruinous on a poll.
+function aquariumLeaderboardStatement(db: D1Database, range: AquariumLeaderboardRange, calendar: HouseholdCalendar) {
+  const windowed = range !== "allTime";
+  const statement = db.prepare(
+    `SELECT
+      fm.id AS member_id,
+      ${publicMemberNameSql("fm")} AS member_name,
+      fm.avatar_id AS member_avatar_id,
+      fm.member_type,
+      COUNT(cc.id) AS completed_count
+     FROM family_members fm
+     LEFT JOIN chore_completions cc
+      ON cc.completed_by_member_id = fm.id
+      ${windowed ? "AND cc.completed_at >= ?\n      AND cc.completed_at < ?" : ""}
+     WHERE fm.active = 1
+     GROUP BY fm.id
+     ORDER BY completed_count DESC, fm.sort_order, member_name`,
+  );
+
+  if (range === "today") return statement.bind(calendar.todayStart, calendar.todayEnd);
+  if (range === "yesterday") return statement.bind(calendar.yesterdayStart, calendar.yesterdayEnd);
+  return statement;
+}
+
+async function listAquariumLeaderboard(db: D1Database, range: AquariumLeaderboardRange) {
+  const calendar = getHouseholdCalendar();
+  const { results } = await aquariumLeaderboardStatement(db, range, calendar).all();
+  return json({ ok: true, range, leaderboard: results });
+}
+
+// `debug` adds the mood diagnostics and yesterday's completion list. Nothing in
+// the app reads either one, and both are multi-table joins, so they are opt-in
+// (`/api/aquarium?debug=1`) rather than part of every poll.
+// ---------------------------------------------------------------------------
+// Gus the Turtle (V5) — see turtleCrossing.ts. The crossing is columns on
+// aquarium_state; this is the glue between that row and the pure module.
+
+const dbTimestampOrNull = (value: string | null) => (value ? parseDbTimestampMs(value) : null);
+const msToDbTimestamp = (value: number | null) => (value === null ? null : utcTimestamp(new Date(value)));
+
+function turtleStateFromRow(row: AquariumStateRow): TurtleState {
+  const phase: TurtlePhase = row.turtle_phase === "crossing" || row.turtle_phase === "arrived" ? row.turtle_phase : "away";
+  return {
+    phase,
+    progress: Math.min(1, Math.max(0, Number(row.turtle_progress) || 0)),
+    progressAt: dbTimestampOrNull(row.turtle_progress_at),
+    phaseSince: dbTimestampOrNull(row.turtle_phase_since),
+    nextStartAt: dbTimestampOrNull(row.turtle_next_start_at),
+    pearlWaiting: row.turtle_pearl_waiting === 1,
+    crossings: row.turtle_crossings ?? 0,
+  };
+}
+
+async function writeTurtleState(db: D1Database, state: TurtleState) {
+  await db
+    .prepare(
+      `UPDATE aquarium_state
+       SET turtle_phase = ?,
+           turtle_progress = ?,
+           turtle_progress_at = ?,
+           turtle_phase_since = ?,
+           turtle_next_start_at = ?,
+           turtle_pearl_waiting = ?,
+           turtle_crossings = ?
+       WHERE id = 1`,
+    )
+    .bind(
+      state.phase,
+      state.progress,
+      msToDbTimestamp(state.progressAt),
+      msToDbTimestamp(state.phaseSince),
+      msToDbTimestamp(state.nextStartAt),
+      state.pearlWaiting ? 1 : 0,
+      state.crossings,
+    )
+    .run();
+}
+
+/** Advance Gus to now (writes only when something moved) and return the API shape. */
+async function syncTurtle(db: D1Database, row: AquariumStateRow, mood: AquariumMood) {
+  const advanced = advanceTurtle(turtleStateFromRow(row), mood, Date.now());
+  if (advanced.changed) await writeTurtleState(db, advanced.state);
+  return turtleApiShape(advanced.state, mood);
+}
+
+function turtleApiShape(state: TurtleState, mood: AquariumMood) {
+  const eta = turtleEtaHours(state, mood);
+  return {
+    phase: state.phase,
+    progress: state.progress,
+    progress_at: msToDbTimestamp(state.progressAt),
+    phase_since: msToDbTimestamp(state.phaseSince),
+    next_start_at: msToDbTimestamp(state.nextStartAt),
+    pearl_waiting: state.pearlWaiting,
+    crossings: state.crossings,
+    eta_hours: eta === null ? null : Math.round(eta * 10) / 10,
+  };
+}
+
+// POST /api/aquarium/turtle/pearl — first tap takes the pearl; later taps are
+// told it is gone. Harmless to retry.
+async function catchAquariumTurtlePearl(db: D1Database) {
+  await ensureAquarium(db);
+  const row = await db
+    .prepare(
+      `SELECT turtle_phase, turtle_progress, turtle_progress_at, turtle_phase_since, turtle_next_start_at, turtle_pearl_waiting, turtle_crossings
+       FROM aquarium_state WHERE id = 1`,
+    )
+    .first<AquariumStateRow>();
+  if (!row) return json({ ok: false, error: "No aquarium." }, { status: 500 });
+  const result = catchTurtlePearl(turtleStateFromRow(row));
+  if (result.caught) {
+    // Atomic: two phones tapping at once still yield exactly one catch.
+    const update = await db
+      .prepare("UPDATE aquarium_state SET turtle_pearl_waiting = 0 WHERE id = 1 AND turtle_pearl_waiting = 1")
+      .run();
+    return json({ ok: true, caught: (update.meta?.changes ?? 0) > 0 });
+  }
+  return json({ ok: true, caught: false });
+}
+
+// POST /api/admin/aquarium/turtle { action: start | arrive | leave | reset } (PIN)
+async function overrideAquariumTurtle(request: Request, db: D1Database) {
+  const body = await readJson(request);
+  const action = body.action;
+  if (action !== "start" && action !== "arrive" && action !== "leave" && action !== "reset") {
+    return badRequest("action must be start, arrive, leave, or reset.");
+  }
+  await ensureAquarium(db);
+  const row = await db
+    .prepare(
+      `SELECT turtle_phase, turtle_progress, turtle_progress_at, turtle_phase_since, turtle_next_start_at, turtle_pearl_waiting, turtle_crossings
+       FROM aquarium_state WHERE id = 1`,
+    )
+    .first<AquariumStateRow>();
+  if (!row) return json({ ok: false, error: "No aquarium." }, { status: 500 });
+  const next = overrideTurtle(turtleStateFromRow(row), action as TurtleOverride, Date.now());
+  await writeTurtleState(db, next);
+  const mood = await getCurrentAquariumMood(db);
+  return json({ ok: true, turtle: turtleApiShape(next, mood) });
+}
+
+// ---------------------------------------------------------------------------
+// The Cat Paw (V4): the kiosk reports the cat and one of the texting fish
+// sends a one-liner. Since 2026-10-24 (Jeremy: "warn us BEFORE the paw") the
+// kiosk sends `approaching` ahead of the dip and nothing afterwards; since
+// 2026-10-27 that is FIVE minutes ahead, not one (a one-minute text kept
+// landing after the paw had been and gone). `shooed` / `swiped` are still accepted (stale kiosk tabs kept
+// sending them after the deploy) but are logged as skipped, never texted; the
+// old lines are kept below in case anyone wants the debrief back. One text per two hours (a visit repeats
+// every 150-200 min, so every paw gets its warning), quiet hours and the
+// workday block apply like every other fish text; a lost visit is nothing.
+
+type CatSightingOutcome = "approaching" | "shooed" | "swiped";
+const catSightingCooldownMinutes = 2 * 60;
+
+const catSightingLines: Record<FishTexter, Record<CatSightingOutcome, readonly string[]>> = {
+  "benny-fish": {
+    approaching: [
+      "HELP. HELP. The cat is coming. I can feel it in the water. He'll be here in about five minutes. Get to the glass. — Benny",
+      "The cat is coming. I don't know how I know. I know. Five minutes, give or take. Someone be ready to tap. — Benny",
+      "Help help help. Whiskers on the horizon. The paw will be here in five minutes and I have made peace with nothing. Come. — Benny",
+      "Something furry is approaching the tank. Five minutes, maybe less. If you ever loved me, be near the glass. — Benny",
+      "The abyss has a cat now and it is walking this way. ETA five minutes. I would like a witness. And a tapper. — Benny",
+    ],
+    shooed: [
+      "A CAT. There was a CAT. A paw came out of the sky and one of you sent it packing. The abyss blinked first. — Benny",
+      "Today I met death. It was fluffy and orange and it had a paw. Someone tapped the glass and it left. I owe you my fins. — Benny",
+      "A paw descended. We scattered like meaning from a sentence. Then you shooed it. Thank you. I am still shaking. — Benny",
+      "Nietzsche never mentioned cats. A paw came in, you knocked on the glass, the paw thought better of it. Carry on. — Benny",
+    ],
+    swiped: [
+      "A CAT. There was a CAT. Where were you. It swiped the whole tank and left with a strand of algae and my dignity. — Benny",
+      "A paw came out of the sky and nobody tapped the glass. It took a swipe. The plants are still rocking. So am I. — Benny",
+      "We were visited by a cat. Nobody intervened. The abyss has whiskers now. — Benny",
+      "The paw. The swipe. The silence from the glass. I understand abandonment at a new depth. — Benny",
+    ],
+  },
+  starfish: {
+    approaching: [
+      "Gentle but urgent note: the cat is coming. About five minutes out. I am breathing. I am also asking you to come tap the glass. — Starfish",
+      "I sense a disturbance. Fur. Whiskers. The cat will be here in five minutes. Please come be our calm. And our knock. — Starfish",
+      "Help, help, but mindfully: the cat is on his way. Five minutes. Position yourselves by the glass and breathe with me. — Starfish",
+      "The water knows before the eyes do. The cat approaches. Three hundred breaths, then a paw. Be near. — Starfish",
+    ],
+    shooed: [
+      "A cat paw entered our sacred space. One of you tapped the glass and restored the balance. I am exhaling again. — Starfish",
+      "Today's affirmation: I am safe, I am still, and someone chased the cat away. Gratitude. — Starfish",
+      "Breathe in. A paw. Breathe out. A knock on the glass. The paw is gone. The gravel is calm. Namaste. — Starfish",
+    ],
+    swiped: [
+      "A paw came in and swiped the tank and nobody tapped the glass. I am choosing to breathe through this. Loudly. — Starfish",
+      "Gentle note: a cat rearranged our plants while you were elsewhere. No judgment. Some judgment. — Starfish",
+      "I was centred. Then there was a cat. I am less centred. The glass was very quiet. — Starfish",
+    ],
+  },
+  danio: {
+    approaching: [
+      "HELP HELP HELP THE CAT IS COMING!! HE'LL BE HERE SOON!! LIKE FIVE MINUTES!! GET TO THE GLASS!! — Danio",
+      "CAT INCOMING!! I HEARD A MEOW!! OR A FLOORBOARD!! EITHER WAY!! FIVE MINUTES!! COME TAP!! — Danio",
+      "RED ALERT!! RED ALERT!! THE CAT!! FIVE MINUTES OUT!! I AM DOING LAPS!! YOU DO TAPPING!! — Danio",
+      "GUYS. GUYS. CAT. FIVE MINUTES. I CAN SMELL THE FLUFF. WHOEVER IS CLOSEST: RUN. — Danio",
+    ],
+    shooed: [
+      "CAT. CAT CAT CAT. PAW IN THE WATER. SOMEBODY TAPPED THE GLASS AND IT LEFT. I DID FORTY LAPS. STILL GOING. — Danio",
+      "A PAW!! YOU KNOCKED!! IT RAN!! YOU ARE MY HERO!! I AM FASTER THAN A CAT NOW!! — Danio",
+      "EMERGENCY OVER. CAT PAW SHOOED. WHOEVER TAPPED THE GLASS: I LOVE YOU. OK BYE ZOOMIES. — Danio",
+    ],
+    swiped: [
+      "CAT. PAW. SWIPE. NOBODY TAPPED. I HID BEHIND A ROCK FOR AN HOUR. WHERE WERE YOU. — Danio",
+      "A CAT CAME IN AND SWIPED THE WHOLE TANK AND THE GLASS JUST SAT THERE!! I AM NOT OK!! (I AM A LITTLE OK.) — Danio",
+      "WE GOT CATTED. NO KNOCK. NO HELP. THE PLANTS ARE SIDEWAYS. SEND SNACKS. — Danio",
+    ],
+  },
+  lobster: {
+    approaching: [
+      "All hands: cat sighted off the bow, closing fast. Paw expected in about five minutes. Someone man the glass. — Lobster",
+      "Log entry: whiskers on the horizon. The beast arrives in roughly five minutes. Report to the glass, crew. — Lobster",
+      "Help, help, and I don't say that lightly: the cat is coming. Five minutes out. A knock on the glass when he dips, if ye please. — Lobster",
+      "Battle stations. Furry contact bearing down on the tank, ETA five minutes. Claws up here; fingers on the glass there. — Lobster",
+    ],
+    shooed: [
+      "Cat off the starboard bow. Paw in the water. One of you rapped the glass and the beast retreated. Fine seamanship. — Lobster",
+      "Log entry: a cat came for the crew. The glass was knocked, the paw withdrew. I had the claws ready, mind. Not to be shellfish. — Lobster",
+      "A paw the size of a dinghy came down. Someone on deck gave the glass a knock and it bolted. Round of flakes on me. — Lobster",
+    ],
+    swiped: [
+      "Cat off the bow and nobody at the glass. It took a swipe, knocked the plants about and left. I raised a claw. It was not enough. — Lobster",
+      "Log entry: boarded by a cat. No knock from the crew. We are bailing algae. Where were ye. — Lobster",
+      "A paw came down, swiped the deck and went. The glass stayed silent. I've seen braver barnacles. — Lobster",
+    ],
+  },
+};
+
+async function chooseCatSightingLine(db: D1Database, texter: FishTexter, outcome: CatSightingOutcome): Promise<{ key: string; message: string }> {
+  const lines = catSightingLines[texter][outcome];
+  const keys = lines.map((_, index) => `cat:${texter}:${outcome}:${index}`);
+  const placeholders = keys.map(() => "?").join(", ");
+  const row = await db
+    .prepare(
+      `SELECT COUNT(DISTINCT reason) AS used, MAX(id) AS last_id
+       FROM fish_notification_history
+       WHERE notification_type = 'cat_sighting'
+        AND status = 'sent'
+        AND reason IN (${placeholders})`,
+    )
+    .bind(...keys)
+    .first<{ used: number; last_id: number | null }>();
+  const used = row?.used ?? 0;
+  let index = used;
+  if (used >= lines.length) {
+    const last = row?.last_id
+      ? await db.prepare("SELECT reason FROM fish_notification_history WHERE id = ?").bind(row.last_id).first<{ reason: string | null }>()
+      : null;
+    const lastIndex = last?.reason ? keys.indexOf(last.reason) : -1;
+    const eligible = lines.map((_, i) => i).filter((i) => i !== lastIndex);
+    index = eligible[randomInteger(eligible.length)];
+  }
+  return { key: keys[index], message: lines[index] };
+}
+
+// A booked paw (AppSettings.cat_paw_scheduled_at) fires on every open tank at
+// the same second, and the SELECT-then-send cooldown below is not atomic, so
+// the kiosk also sends a shared `slot` ("booked:<ISO>") and the first request
+// to claim it in app_settings wins. One row, one atomic upsert, no migration.
+const catSightingClaimSettingKey = "cat_sighting_claim";
+
+async function claimCatSightingSlot(db: D1Database, slot: string) {
+  const result = await db
+    .prepare(
+      `INSERT INTO app_settings (key, value, updated_at)
+       VALUES (?, ?, datetime('now'))
+       ON CONFLICT(key) DO UPDATE SET
+         value = excluded.value,
+         updated_at = excluded.updated_at
+       WHERE app_settings.value <> excluded.value`,
+    )
+    .bind(catSightingClaimSettingKey, slot)
+    .run();
+  return (result.meta?.changes ?? 0) > 0;
+}
+
+// POST /api/aquarium/cat-sightings { outcome: approaching | shooed | swiped, clientKey, slot? }
+async function recordAquariumCatSighting(request: Request, env: Env) {
+  const db = env.DB;
+  const body = await readJson(request);
+  const outcome = body.outcome === "approaching" || body.outcome === "shooed" || body.outcome === "swiped"
+    ? (body.outcome as CatSightingOutcome)
+    : null;
+  if (!outcome) return badRequest("outcome must be approaching, shooed or swiped.");
+  const clientKey = asPeriscopeClientKey(body.clientKey);
+  if (!clientKey) return badRequest("clientKey must be 1-128 letters, numbers, dots, colons, underscores, or hyphens.");
+  const slot = body.slot === undefined || body.slot === null ? null : asPeriscopeClientKey(body.slot);
+  if (body.slot !== undefined && body.slot !== null && !slot) return badRequest("slot must be 1-128 letters, numbers, dots, colons, underscores, or hyphens.");
+
+  // Idempotent by clientKey (stored as diagnostic context on the row): a retry
+  // after a lost response never texts twice.
+  const existing = await db
+    .prepare(
+      `SELECT id, status FROM fish_notification_history
+       WHERE notification_type = 'cat_sighting' AND diagnostic_context LIKE ?
+       ORDER BY id DESC LIMIT 1`,
+    )
+    .bind(`%"clientKey":"${clientKey}"%`)
+    .first<{ id: number; status: string }>();
+  if (existing) return json({ ok: true, texted: existing.status === "sent", reason: "duplicate", sender: null });
+
+  // Cat paw texts are retired entirely (2026-10-28: the fish warn with speech
+  // bubbles in the tank, never by text). Tank tabs never reload themselves, so
+  // a kiosk or phone still running an older bundle keeps POSTing here; log it
+  // so the history explains itself, but never text.
+  {
+    const staleMood = await getCurrentAquariumMood(db);
+    await recordFishNotification(db, "cat_sighting", fishHungerMoodForAquariumMood(staleMood), hungerScoreForAquariumMood(staleMood), null, null, null, "skipped", "retired_outcome", {
+      diagnosticContext: { clientKey, outcome, slot, note: "cat paw texts retired 2026-10-28 (speech bubbles instead); reload this tank" },
+    });
+    return json({ ok: true, texted: false, reason: "retired_outcome", sender: null });
+  }
+}
+
+async function listAquarium(db: D1Database, env?: Env, debug = false) {
   const state = await getAquariumState(db, env);
   const calendar = getHouseholdCalendar();
 
@@ -2999,12 +4109,9 @@ async function listAquarium(db: D1Database, env?: Env) {
     eggs,
     events,
     todayLeaderboard,
-    yesterdayLeaderboard,
-    allTimeLeaderboard,
-    yesterdayCompletions,
     participation,
     fishTextActiveUntil,
-    todayMoodCompletions,
+    catPawScheduledAt,
   ] = await Promise.all([
     db
       .prepare(
@@ -3031,100 +4138,61 @@ async function listAquarium(db: D1Database, env?: Env) {
          LIMIT 10`,
       )
       .all(),
-    db
-      .prepare(
-        `SELECT
-          fm.id AS member_id,
-          ${publicMemberNameSql("fm")} AS member_name,
-          fm.avatar_id AS member_avatar_id,
-          fm.member_type,
-          COUNT(cc.id) AS completed_count
-         FROM family_members fm
-         LEFT JOIN chore_completions cc
-          ON cc.completed_by_member_id = fm.id
-          AND cc.completed_at >= ?
-          AND cc.completed_at < ?
-         WHERE fm.active = 1
-         GROUP BY fm.id
-         ORDER BY completed_count DESC, fm.sort_order, member_name`,
-      )
-      .bind(calendar.todayStart, calendar.todayEnd)
-      .all(),
-    db
-      .prepare(
-        `SELECT
-          fm.id AS member_id,
-          ${publicMemberNameSql("fm")} AS member_name,
-          fm.avatar_id AS member_avatar_id,
-          fm.member_type,
-          COUNT(cc.id) AS completed_count
-         FROM family_members fm
-         LEFT JOIN chore_completions cc
-          ON cc.completed_by_member_id = fm.id
-          AND cc.completed_at >= ?
-          AND cc.completed_at < ?
-         WHERE fm.active = 1
-         GROUP BY fm.id
-         ORDER BY completed_count DESC, fm.sort_order, member_name`,
-      )
-      .bind(calendar.yesterdayStart, calendar.yesterdayEnd)
-      .all(),
-    db
-      .prepare(
-        `SELECT
-          fm.id AS member_id,
-          ${publicMemberNameSql("fm")} AS member_name,
-          fm.avatar_id AS member_avatar_id,
-          fm.member_type,
-          COUNT(cc.id) AS completed_count
-         FROM family_members fm
-         LEFT JOIN chore_completions cc
-          ON cc.completed_by_member_id = fm.id
-         WHERE fm.active = 1
-         GROUP BY fm.id
-         ORDER BY completed_count DESC, fm.sort_order, member_name`,
-      )
-      .all(),
-    db
-      .prepare(
-        `SELECT
-          cc.id,
-          ${publicMemberNameSql("fm")} AS member_name,
-          c.name AS chore_name,
-          cc.completed_at
-         FROM chore_completions cc
-         JOIN family_members fm ON fm.id = cc.completed_by_member_id
-         JOIN chores c ON c.id = cc.chore_id
-         WHERE cc.completed_at >= ?
-          AND cc.completed_at < ?
-         ORDER BY cc.completed_at`,
-      )
-      .bind(calendar.yesterdayStart, calendar.yesterdayEnd)
-      .all(),
+    aquariumLeaderboardStatement(db, "today", calendar).all(),
     getTodayAquariumParticipation(db, calendar),
     getFishTextActiveUntil(db),
-    db
-      .prepare(
-        `SELECT
-          cc.id,
-          fm.id AS member_id,
-          ${publicMemberNameSql("fm")} AS member_name,
-          fm.member_type,
-          c.name AS chore_name,
-          COALESCE(c.feeds_aquarium, 1) AS feeds_aquarium,
-          cc.completed_at
-         FROM chore_completions cc
-         JOIN family_members fm ON fm.id = cc.completed_by_member_id
-         JOIN chores c ON c.id = cc.chore_id
-         WHERE cc.completed_at >= ?
-          AND cc.completed_at < ?
-         ORDER BY cc.completed_at, cc.id`,
-      )
-      .bind(calendar.todayStart, calendar.todayEnd)
-      .all<AquariumMoodDebugCompletion>(),
+    getScheduledCatPawForTank(db),
   ]);
 
   const mood = getAquariumMood(state, participation);
+  const turtle = await syncTurtle(db, state, mood);
+
+  const diagnostics = debug
+    ? await (async () => {
+        const [yesterdayCompletions, todayMoodCompletions] = await Promise.all([
+          db
+            .prepare(
+              `SELECT
+                cc.id,
+                ${publicMemberNameSql("fm")} AS member_name,
+                c.name AS chore_name,
+                cc.completed_at
+               FROM chore_completions cc
+               JOIN family_members fm ON fm.id = cc.completed_by_member_id
+               JOIN chores c ON c.id = cc.chore_id
+               WHERE cc.completed_at >= ?
+                AND cc.completed_at < ?
+               ORDER BY cc.completed_at`,
+            )
+            .bind(calendar.yesterdayStart, calendar.yesterdayEnd)
+            .all(),
+          db
+            .prepare(
+              `SELECT
+                cc.id,
+                fm.id AS member_id,
+                ${publicMemberNameSql("fm")} AS member_name,
+                fm.member_type,
+                c.name AS chore_name,
+                COALESCE(c.feeds_aquarium, 1) AS feeds_aquarium,
+                cc.completed_at
+               FROM chore_completions cc
+               JOIN family_members fm ON fm.id = cc.completed_by_member_id
+               JOIN chores c ON c.id = cc.chore_id
+               WHERE cc.completed_at >= ?
+                AND cc.completed_at < ?
+               ORDER BY cc.completed_at, cc.id`,
+            )
+            .bind(calendar.todayStart, calendar.todayEnd)
+            .all<AquariumMoodDebugCompletion>(),
+        ]);
+
+        return {
+          yesterdayCompletions: yesterdayCompletions.results,
+          moodDebug: getAquariumMoodDebug(state, participation, calendar, todayMoodCompletions.results),
+        };
+      })()
+    : null;
 
   return json({
     ok: true,
@@ -3145,13 +4213,17 @@ async function listAquarium(db: D1Database, env?: Env) {
       creatures: creatures.results,
       eggs: eggs.results,
       events: events.results,
+      turtle,
+      // The Cat Paw booked from the parent Settings panel (ISO instant or null);
+      // every open tank pins its event clock to it. See AppSettings.
+      cat_paw_scheduled_at: catPawScheduledAt,
+      // Yesterday and all-time are fetched on demand from
+      // /api/aquarium/leaderboard — the panel that shows them is collapsed by
+      // default, so polling them was pure waste.
       leaderboard: {
         today: todayLeaderboard.results,
-        yesterday: yesterdayLeaderboard.results,
-        allTime: allTimeLeaderboard.results,
       },
-      yesterdayCompletions: yesterdayCompletions.results,
-      moodDebug: getAquariumMoodDebug(state, participation, calendar, todayMoodCompletions.results),
+      ...(diagnostics ?? {}),
     },
   });
 }
@@ -3195,12 +4267,16 @@ async function addAquariumFoodForCompletion(
 
   if (state.total_chore_completions > 0 && state.total_chore_completions % state.creature_unlock_interval === 0) {
     const speciesId = await nextAquariumSpeciesId(db);
+    // Incubation sets the earliest an egg may hatch; the hatch itself always
+    // lands in the 6-8pm evening window so the family can watch it happen.
+    const readyAt = new Date(Date.now() + state.egg_incubation_minutes * 60_000);
+    const hatchAt = nextHatchWindowTime(readyAt, completionId);
     const eggResult = await db
       .prepare(
         `INSERT INTO aquarium_eggs (species_id, hatch_after, completion_id)
-         VALUES (?, datetime('now', ?), ?)`,
+         VALUES (?, ?, ?)`,
       )
-      .bind(speciesId, `+${state.egg_incubation_minutes} minutes`, completionId)
+      .bind(speciesId, utcTimestamp(hatchAt), completionId)
       .run();
 
     egg = await db
@@ -3294,6 +4370,25 @@ async function triggerAquariumEverythingGood(db: D1Database) {
 }
 
 async function nextAquariumSpeciesId(db: D1Database) {
+  // A parent can line up specific hatches (migration 0033: aquarium_species_queue).
+  // The oldest unconsumed row wins; the conditional UPDATE claims it so two
+  // racing milestones can't both take the same row.
+  const queued = await db
+    .prepare(
+      `SELECT id, species_id FROM aquarium_species_queue
+       WHERE consumed_at IS NULL
+       ORDER BY id
+       LIMIT 1`,
+    )
+    .first<{ id: number; species_id: string }>();
+  if (queued && aquariumSpeciesIds.includes(queued.species_id)) {
+    const claim = await db
+      .prepare("UPDATE aquarium_species_queue SET consumed_at = datetime('now') WHERE id = ? AND consumed_at IS NULL")
+      .bind(queued.id)
+      .run();
+    if (claim.meta.changes > 0) return queued.species_id;
+  }
+
   const { results } = await db
     .prepare(
       `SELECT species_id FROM aquarium_creatures
@@ -3347,17 +4442,83 @@ function aquariumSpeciesName(speciesId: string) {
   if (speciesId === "clam") return "clam";
   if (speciesId === "happy-jellyfish") return "happy jellyfish";
   if (speciesId === "benny-fish") return "Benny fish";
+  if (speciesId === "danio") return "danio";
+  if (speciesId === "lobster") return "lobster";
+  if (speciesId === "pleco") return "plecostomus";
   return "aquarium friend";
 }
 
 function aquariumMoodAllowsHookCapture(mood: AquariumMood) {
-  return mood === "very_hungry" || mood === "sad";
+  return mood === "hungry" || mood === "very_hungry" || mood === "sad";
 }
 
+// The hook only takes fish in the evening (household local time, 5pm until
+// midnight): a tank that is merely hungry from overnight/morning decay should
+// not cost anyone a fish before the kids have had their day to do chores.
+const hookCaptureOpensAtLocalHour = 17;
+
+function aquariumHookCaptureWindowOpen(now = new Date()) {
+  const localHour = Math.floor(timeOfDayMinutes(localTimeOfDay(now)) / 60);
+  return localHour >= hookCaptureOpensAtLocalHour;
+}
+
+// cycleMs must match frontend fishHook.ts so both sides derive the same
+// cycleKey. baseCaptureChance is the per-baited-cycle chance for a comfortably
+// populated tank; crowding adds to it (see getAquariumHookCaptureChance).
 function getAquariumHookCaptureProfile(mood: AquariumMood) {
-  if (mood === "very_hungry") return { cycleMs: 7 * 60_000, captureChance: 0.1 };
-  if (mood === "sad") return { cycleMs: 5 * 60_000, captureChance: 0.25 };
+  if (mood === "hungry") return { cycleMs: 10 * 60_000, baseCaptureChance: 0.05 };
+  if (mood === "very_hungry") return { cycleMs: 7 * 60_000, baseCaptureChance: 0.1 };
+  if (mood === "sad") return { cycleMs: 5 * 60_000, baseCaptureChance: 0.2 };
   return null;
+}
+
+async function countActiveAquariumCreatures(db: D1Database) {
+  const row = await db
+    .prepare("SELECT COUNT(*) AS count FROM aquarium_creatures WHERE taken_at IS NULL")
+    .first<{ count: number }>();
+  return row?.count ?? 0;
+}
+
+function computeAquariumHookCaptureChance(baseCaptureChance: number, activeCreatures: number) {
+  const crowding = Math.max(0, activeCreatures - hookComfortablePopulation);
+  return Math.min(hookMaxCaptureChance, baseCaptureChance + crowding * hookCrowdingBonusPerFish);
+}
+
+async function getAquariumHookCaptureChance(db: D1Database, mood: AquariumMood) {
+  const profile = getAquariumHookCaptureProfile(mood);
+  if (!profile) return 0;
+  return computeAquariumHookCaptureChance(profile.baseCaptureChance, await countActiveAquariumCreatures(db));
+}
+
+// One-shot override: while `app_settings.hook_force_next_capture` is '1', the
+// next baited evening cycle skips the capture roll (100% chance) and takes a
+// fish. Everything else still applies — mood gate, 5pm window, cooldown, keeper
+// rule — and the flag is only cleared once a fish is actually taken, so it
+// carries over if the cycle is skipped for cooldown/no surplus fish. Arm it with:
+//   npx wrangler d1 execute family-chores --remote --config worker/wrangler.toml --command
+//     "INSERT INTO app_settings (key, value, updated_at) VALUES ('hook_force_next_capture', '1', datetime('now'))
+//      ON CONFLICT(key) DO UPDATE SET value = '1', updated_at = datetime('now')"
+const hookForceNextCaptureSettingKey = "hook_force_next_capture";
+
+async function aquariumHookForceNextCaptureArmed(db: D1Database) {
+  try {
+    const row = await db
+      .prepare("SELECT value FROM app_settings WHERE key = ?")
+      .bind(hookForceNextCaptureSettingKey)
+      .first<{ value: string }>();
+    const value = row?.value?.trim().toLowerCase();
+    return value === "1" || value === "true" || value === "on";
+  } catch {
+    return false;
+  }
+}
+
+async function disarmAquariumHookForceNextCapture(db: D1Database) {
+  try {
+    await db.prepare("DELETE FROM app_settings WHERE key = ?").bind(hookForceNextCaptureSettingKey).run();
+  } catch {
+    // Best effort; a stale flag just means one more guaranteed capture next time.
+  }
 }
 
 function getCurrentAquariumHookCycleKey(mood: AquariumMood, nowMs = Date.now()) {
@@ -3464,7 +4625,7 @@ async function aquariumHookCaptureIsBlocked(db: D1Database, exceptCaptureId = 0)
        FROM aquarium_hook_captures
        WHERE id <> ?
         AND (
-          (result = 'taken' AND datetime(updated_at) > datetime('now', '-8 hours'))
+          (result = 'taken' AND datetime(updated_at) > datetime('now', ${hookCaptureCooldownSql}))
           OR (result = 'reserved' AND datetime(updated_at) > datetime('now', '-2 minutes'))
         )
        LIMIT 1`,
@@ -3483,7 +4644,7 @@ async function reserveAquariumHookCapture(db: D1Database, cycleKey: string, mood
        SELECT ?, ?, 'reserved', 'reserved', c.id, NULL
        FROM aquarium_creatures c
        WHERE c.taken_at IS NULL
-        AND c.species_id IN ('pufferfish', 'seahorse', 'clownfish', 'angelfish', 'benny-fish')
+        AND c.species_id IN (${hookableSpeciesSql})
         AND c.id <> (
           SELECT keeper.id
           FROM aquarium_creatures keeper
@@ -3495,14 +4656,13 @@ async function reserveAquariumHookCapture(db: D1Database, cycleKey: string, mood
         AND NOT EXISTS (
           SELECT 1
           FROM aquarium_hook_captures blocker
-          WHERE (blocker.result = 'taken' AND datetime(blocker.updated_at) > datetime('now', '-8 hours'))
+          WHERE (blocker.result = 'taken' AND datetime(blocker.updated_at) > datetime('now', ${hookCaptureCooldownSql}))
              OR (blocker.result = 'reserved' AND datetime(blocker.updated_at) > datetime('now', '-2 minutes'))
         )
        ORDER BY
         CASE c.species_id
           WHEN 'pufferfish' THEN 1
-          WHEN 'seahorse' THEN 2
-          ELSE 3
+          ELSE 2
         END,
         datetime(c.created_at) DESC,
         c.id DESC
@@ -3533,7 +4693,7 @@ async function finalizeAquariumHookCapture(db: D1Database, capture: AquariumHook
           FROM aquarium_hook_captures blocker
           WHERE blocker.id <> ?
            AND (
-             (blocker.result = 'taken' AND datetime(blocker.updated_at) > datetime('now', '-8 hours'))
+             (blocker.result = 'taken' AND datetime(blocker.updated_at) > datetime('now', ${hookCaptureCooldownSql}))
              OR (blocker.result = 'reserved' AND datetime(blocker.updated_at) > datetime('now', '-2 minutes'))
            )
         )`,
@@ -3556,6 +4716,10 @@ async function finalizeAquariumHookCapture(db: D1Database, capture: AquariumHook
     await finalizeAquariumHookSkip(db, capture.id, "mood_not_dangerous");
     return getAquariumHookCapture(db, capture.cycle_key);
   }
+  if (!aquariumHookCaptureWindowOpen()) {
+    await finalizeAquariumHookSkip(db, capture.id, "before_capture_window");
+    return getAquariumHookCapture(db, capture.cycle_key);
+  }
 
   const candidate = await db
     .prepare(
@@ -3571,7 +4735,7 @@ async function finalizeAquariumHookCapture(db: D1Database, capture: AquariumHook
     return getAquariumHookCapture(db, capture.cycle_key);
   }
 
-  const message = `The hook took another ${aquariumSpeciesName(candidate.species_id)}!`;
+  const message = `The Worm & Hook took a ${aquariumSpeciesName(candidate.species_id)}! Nobody fed the tank…`;
 
   // The first statement revalidates every safety condition at write time:
   // active fish, hookable species, a separate oldest representative, and no
@@ -3587,7 +4751,7 @@ async function finalizeAquariumHookCapture(db: D1Database, capture: AquariumHook
              updated_at = datetime('now')
          WHERE id = ?
           AND taken_at IS NULL
-          AND species_id IN ('pufferfish', 'seahorse', 'clownfish', 'angelfish', 'benny-fish')
+          AND species_id IN (${hookableSpeciesSql})
           AND id <> (
             SELECT keeper.id
             FROM aquarium_creatures keeper
@@ -3608,7 +4772,7 @@ async function finalizeAquariumHookCapture(db: D1Database, capture: AquariumHook
             FROM aquarium_hook_captures blocker
             WHERE blocker.id <> ?
              AND (
-               (blocker.result = 'taken' AND datetime(blocker.updated_at) > datetime('now', '-8 hours'))
+               (blocker.result = 'taken' AND datetime(blocker.updated_at) > datetime('now', ${hookCaptureCooldownSql}))
                OR (blocker.result = 'reserved' AND datetime(blocker.updated_at) > datetime('now', '-2 minutes'))
              )
           )`,
@@ -3643,7 +4807,7 @@ async function finalizeAquariumHookCapture(db: D1Database, capture: AquariumHook
   return getAquariumHookCapture(db, capture.cycle_key);
 }
 
-async function takeAquariumFishFromHook(request: Request, db: D1Database) {
+async function takeAquariumFishFromHook(request: Request, db: D1Database, env: Env) {
   const body = await readJson(request);
   const cycleKey = asAquariumHookCycleKey(body.cycleKey);
   if (!cycleKey) {
@@ -3660,9 +4824,14 @@ async function takeAquariumFishFromHook(request: Request, db: D1Database) {
   }
 
   const mood = await getCurrentAquariumMood(db);
-  if (!aquariumMoodAllowsHookCapture(mood)) {
+  const blockedReason = !aquariumMoodAllowsHookCapture(mood)
+    ? "mood_not_dangerous"
+    : !aquariumHookCaptureWindowOpen()
+      ? "before_capture_window"
+      : null;
+  if (blockedReason) {
     if (capture) {
-      await finalizeAquariumHookSkip(db, capture.id, "mood_not_dangerous");
+      await finalizeAquariumHookSkip(db, capture.id, blockedReason);
       capture = await getAquariumHookCapture(db, cycleKey);
     } else {
       return json({
@@ -3670,7 +4839,7 @@ async function takeAquariumFishFromHook(request: Request, db: D1Database) {
         takenCreature: null,
         message: null,
         skipped: true,
-        reason: "mood_not_dangerous",
+        reason: blockedReason,
       });
     }
 
@@ -3688,7 +4857,10 @@ async function takeAquariumFishFromHook(request: Request, db: D1Database) {
     }
 
     const captureRoll = await getAquariumHookCaptureRoll(cycleKey);
-    if (captureRoll >= profile.captureChance) {
+    const captureChance = (await aquariumHookForceNextCaptureArmed(db))
+      ? 1
+      : computeAquariumHookCaptureChance(profile.baseCaptureChance, await countActiveAquariumCreatures(db));
+    if (captureRoll >= captureChance) {
       capture = await recordAquariumHookSkip(db, cycleKey, mood, "capture_roll");
     } else {
       capture = await reserveAquariumHookCapture(db, cycleKey, mood);
@@ -3702,6 +4874,12 @@ async function takeAquariumFishFromHook(request: Request, db: D1Database) {
 
   if (capture.result === "reserved") {
     capture = await finalizeAquariumHookCapture(db, capture);
+    // Only the request that actually flipped the row to 'taken' gets here with
+    // a taken result straight out of finalize; retries return early above.
+    if (capture?.result === "taken") {
+      await disarmAquariumHookForceNextCapture(db);
+      await sendWormHookCaptureText(env, capture, mood);
+    }
   }
 
   if (!capture || capture.result === "reserved") {
@@ -3711,24 +4889,506 @@ async function takeAquariumFishFromHook(request: Request, db: D1Database) {
   return aquariumHookCaptureResponse(db, capture);
 }
 
-async function getResponsibleMemberId(db: D1Database, choreId: number, memberId: number) {
-  const chore = await getActiveChore(db, choreId);
-  if (!chore) return { chore: null, responsibleMemberId: null };
+function wormHookMediaUrl(env: Env, speciesId: string): string | null {
+  const base = env.PUBLIC_BASE_URL?.trim().replace(/\/+$/, "");
+  if (!base || !isHookImageSpecies(speciesId)) return null;
+  return `${base}/api/fish-image/hook-${speciesId}.png`;
+}
 
-  if (chore.assignment_mode === "household_anyone") {
-    return { chore, responsibleMemberId: null };
+// Same selection rule as Benny's pools: strictly in order on the first pass
+// (a poem only counts as used once a text actually went out), then random with
+// no back-to-back repeats. The template index rides along in history.reason
+// as "poem:N" because the stored body has the species filled in.
+async function chooseWormHookPoem(db: D1Database, speciesId: string): Promise<{ poemKey: string; message: string }> {
+  const placeholders = wormHookPoems.map(() => "?").join(", ");
+  const row = await db
+    .prepare(
+      `SELECT COUNT(DISTINCT reason) AS used, MAX(id) AS last_id
+       FROM fish_notification_history
+       WHERE notification_type = 'hook_capture'
+        AND status = 'sent'
+        AND reason IN (${placeholders})`,
+    )
+    .bind(...wormHookPoems.map((_, index) => `poem:${index}`))
+    .first<{ used: number; last_id: number | null }>();
+  const used = row?.used ?? 0;
+
+  let index = used;
+  if (used >= wormHookPoems.length) {
+    const last = row?.last_id
+      ? await db.prepare("SELECT reason FROM fish_notification_history WHERE id = ?").bind(row.last_id).first<{ reason: string | null }>()
+      : null;
+    const lastIndex = last?.reason?.startsWith("poem:") ? Number(last.reason.slice(5)) : -1;
+    const eligible = wormHookPoems.map((_, i) => i).filter((i) => i !== lastIndex);
+    index = eligible[randomInteger(eligible.length)];
   }
 
-  const assignment = await db
-    .prepare(
-      `SELECT family_member_id
-       FROM chore_assignments
-       WHERE chore_id = ? AND family_member_id = ? AND active = 1`,
-    )
-    .bind(choreId, memberId)
-    .first<{ family_member_id: number }>();
+  return {
+    poemKey: `poem:${index}`,
+    message: wormHookPoems[index].replace(/\{species\}/g, aquariumSpeciesName(speciesId)),
+  };
+}
 
-  return { chore, responsibleMemberId: assignment?.family_member_id ?? null };
+// The Worm & Hook texts the household once per capture. Never lets a text
+// failure break the capture response — the fish is already gone.
+async function sendWormHookCaptureText(env: Env, capture: AquariumHookCaptureRow, tankMood: AquariumMood) {
+  try {
+    if (!capture.creature_id) return;
+    const creature = await env.DB
+      .prepare("SELECT species_id FROM aquarium_creatures WHERE id = ?")
+      .bind(capture.creature_id)
+      .first<{ species_id: string }>();
+    if (!creature) return;
+
+    const { poemKey, message } = await chooseWormHookPoem(env.DB, creature.species_id);
+    const mediaUrl = wormHookMediaUrl(env, creature.species_id);
+    const calendar = getHouseholdCalendar();
+    const participation = await getTodayAquariumParticipation(env.DB, calendar);
+    const mood = fishHungerMoodForAquariumMood(tankMood);
+    const hungerScore = hungerScoreForAquariumMood(tankMood);
+    const recipientOptions: SmsRecipientOptions = {};
+    const recordOptions: FishNotificationRecordOptions = {
+      choreDate: calendar.todayDate,
+      completedChoresToday: participation.todayChildCount,
+      fishMoodAtSendTime: tankMood,
+      imageName: isHookImageSpecies(creature.species_id) ? `hook-${creature.species_id}` : null,
+      senderSpecies: "worm-hook",
+    };
+
+    try {
+      const results = await sendTwilioSms(env, message, recipientOptions, mediaUrl ? [mediaUrl] : []);
+      for (const result of results) {
+        await recordFishNotification(env.DB, "hook_capture", mood, hungerScore, message, result.recipient, result.providerMessageId, "sent", poemKey, {
+          ...recordOptions,
+          providerStatus: result.providerStatus,
+          diagnosticContext: {
+            sms: await getSmsConfigDiagnostics(env, recipientOptions),
+            provider: { recipient: result.recipient, twilioStatus: result.providerStatus },
+          },
+        });
+      }
+    } catch (error) {
+      if (error instanceof SmsQuietHoursError) {
+        await recordFishNotification(env.DB, "hook_capture", mood, hungerScore, message, null, null, "skipped", "quiet_hours", {
+          ...recordOptions,
+          diagnosticContext: error.diagnostics,
+        });
+        return;
+      }
+      const failure = smsFailureDetails(error);
+      await recordFishNotification(env.DB, "hook_capture", mood, hungerScore, message, null, null, "failed", poemKey, {
+        ...recordOptions,
+        errorMessage: failure.errorMessage,
+        providerStatus: failure.providerStatus,
+        providerStatusCode: failure.providerStatusCode,
+        providerErrorCode: failure.providerErrorCode,
+        providerErrorMessage: failure.providerErrorMessage,
+        diagnosticContext: failure.diagnosticContext,
+      });
+    }
+  } catch (error) {
+    console.error("Worm & Hook capture text failed", error);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// "The Periscope" (2026-08-17, tank event V7). A brass periscope rises in the
+// tank and snaps a photo of it; the client captures the tank to a JPEG and
+// POSTs it here, and one of the texting fish MMSes it to the household with a
+// caption in its voice. Two caption pools per fish: "you pressed the button"
+// when a kid tapped the periscope, "sneaky sub" when it fired on its own.
+// Same selection rule as the other pools: in order on the first pass, then
+// random with no back-to-back repeats; the pool + index ride along in
+// history.reason as "caption:<texter>:<pool>:<n>".
+// ---------------------------------------------------------------------------
+
+type PeriscopeCaptionPool = "tapped" | "auto";
+
+const periscopeCaptions: Record<FishTexter, Record<PeriscopeCaptionPool, readonly string[]>> = {
+  "benny-fish": {
+    auto: [
+      "Some weirdo in a submarine took our picture. I think my fin looks great. Existentially. — Benny",
+      "A periscope rose from the sand and photographed us without consent. Such is the abyss. Attached: the abyss. — Benny",
+      "We were watched. We were captured (on film). Nietzsche warned me about this. Here is the evidence. — Benny",
+      "The sub took our photo and sank without a word. Like all things. Enjoy the picture. — Benny",
+    ],
+    tapped: [
+      "Some weirdo in a submarine took our picture — and one of YOU pressed the button. Bold. — Benny",
+      "You tapped the periscope. It photographed my soul. Here it is. Judge for yourself. — Benny",
+      "One of you fired the shutter. I was mid-brood. Now the whole family has seen it. Fine. — Benny",
+      "You pressed the button on the submarine. I have questions about your loyalties. Photo attached. — Benny",
+    ],
+  },
+  starfish: {
+    auto: [
+      "A little submarine popped up and took our picture! I did not move. I never move. I look serene. Look! — Starfish",
+      "Surprise photo from a periscope today. Five arms, one glorious pose, zero warning. Namaste. — Starfish",
+      "Someone in a submarine wanted a photo of us. I'm flattered. I'm sunbathing. I'm in it. — Starfish",
+      "Ocean paparazzi! A periscope came up, click, gone. Here's us being lovely. — Starfish",
+    ],
+    tapped: [
+      "One of you tapped the periscope and it took our picture! Best day. Look at us. Look at ME. — Starfish",
+      "You pressed the button on the little sub! I was ready. I am always ready. Photo attached, hugs attached. — Starfish",
+      "Thank you for the photo shoot! Someone tapped the periscope and I held my pose for AGES. — Starfish",
+      "A family photo, taken by a family member, on a submarine. This is everything. — Starfish",
+    ],
+  },
+  danio: {
+    auto: [
+      "A SUBMARINE!!! It took our picture!!! I was ZOOMING so I might be a blur!!! LOOK!!! — Danio",
+      "periscope!!! flash!!! photo!!! I did NOT stop moving!!! see if you can find me!!! — Danio",
+      "SNEAKY SUB took a photo of the whole tank!!! No warning!!! I posed anyway!!! (I always pose) — Danio",
+      "we got PHOTOGRAPHED by a PERISCOPE!!! is this fame?? I think this is fame!!! — Danio",
+    ],
+    tapped: [
+      "ONE OF YOU PRESSED THE BUTTON!!! flash!!! photo!!! I was READY!!! LOOK HOW READY!!! — Danio",
+      "you tapped the periscope!!! it took our picture!!! do it again!!! do it again!!! — Danio",
+      "SOMEBODY hit the shutter and I did a lap SO FAST during the flash!!! am I in it?? AM I IN IT?? — Danio",
+      "best!!! photo!!! ever!!! thanks for pressing the button!!! zoom zoom!!! — Danio",
+    ],
+  },
+  lobster: {
+    auto: [
+      "A periscope came up through the sand and took our picture. Didn't ask. Attached for the record. — Lobster",
+      "Captain's log: photographed by an unidentified submarine. Claws were up. Photo enclosed. — Lobster",
+      "Some sub took a picture of the tank. I was on the floor as usual. You'll find me at the bottom. — Lobster",
+      "Ocean's got paparazzi now. Here's the shot. I'm the handsome one on the sand. — Lobster",
+    ],
+    tapped: [
+      "One of you pressed the button on the submarine. Bold move. Photo attached. Claws were up. — Lobster",
+      "You tapped the periscope. It took our picture. I didn't smile. Lobsters don't. Here it is. — Lobster",
+      "Captain's log: a crew member fired the shutter. Nobody was warned. Photo enclosed for the record. — Lobster",
+      "So you're a photographer now. Fine. Here's the tank. I'm the one on the floor, not posing. — Lobster",
+    ],
+  },
+};
+
+const periscopeTextCooldownMinutes = 90;
+const periscopeImageMaxBase64Bytes = 400 * 1024;
+
+// Periscope texts are OFF BY DEFAULT (2026-08-18). Jeremy asked on 2026-08-17
+// to "pause all text messages about a periscope" and was still getting them,
+// because the original switch was opt-OUT: quiet required a D1 row that never
+// got written. Inverted here so the safe state needs no ceremony — nothing
+// texts a periscope photo unless someone deliberately switches it back on:
+//   npx wrangler d1 execute family-chores --remote --config worker/wrangler.toml --command
+//     "INSERT INTO app_settings (key, value, updated_at) VALUES ('periscope_texts_enabled', '1', datetime('now'))
+//      ON CONFLICT(key) DO UPDATE SET value = '1', updated_at = datetime('now')"
+// Silence it again by deleting that row. The legacy 'periscope_texts_paused'
+// row still forces quiet if it is set, so an armed pause can't be undone by
+// accident. Either way the photo is still captured and stored: the in-tank
+// periscope event and the parent-log "Nemo-Cam" thumbnail keep working, only
+// the MMS is gated.
+const periscopeTextsEnabledSettingKey = "periscope_texts_enabled";
+const periscopeTextsPausedSettingKey = "periscope_texts_paused";
+
+async function aquariumAppSettingFlagOn(db: D1Database, key: string) {
+  try {
+    const row = await db
+      .prepare("SELECT value FROM app_settings WHERE key = ?")
+      .bind(key)
+      .first<{ value: string }>();
+    const value = row?.value?.trim().toLowerCase();
+    return value === "1" || value === "true" || value === "on";
+  } catch {
+    return false;
+  }
+}
+
+// Fails closed: an unreadable flag means no text, never an accidental text.
+async function aquariumPeriscopeTextsPaused(db: D1Database) {
+  if (await aquariumAppSettingFlagOn(db, periscopeTextsPausedSettingKey)) return true;
+  return !(await aquariumAppSettingFlagOn(db, periscopeTextsEnabledSettingKey));
+}
+
+type AquariumPeriscopePhotoRow = {
+  id: number;
+  client_key: string;
+  taken_at: string;
+  mood: string | null;
+  tapped: number;
+  image_mime: string | null;
+  image_base64: string | null;
+  texted_at: string | null;
+  sender_species: string | null;
+  caption: string | null;
+  text_status: string | null;
+};
+
+const asPeriscopeClientKey = (value: unknown) => {
+  if (typeof value !== "string") return null;
+  const clientKey = value.trim();
+  return /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(clientKey) ? clientKey : null;
+};
+
+// Accepts "data:image/jpeg;base64,..." or "data:image/png;base64,..." with a
+// plausible base64 body of at most 400 KB. Anything else is treated as "no
+// photo" (the fallback poster) rather than an error, except an oversized one.
+function parsePeriscopeImageDataUrl(value: unknown): { mime: string; base64: string } | null | "too_large" | "invalid" {
+  if (value === null || value === undefined || value === "") return null;
+  if (typeof value !== "string") return "invalid";
+  const match = /^data:(image\/jpeg|image\/png);base64,([A-Za-z0-9+/=\s]+)$/.exec(value);
+  if (!match) return "invalid";
+  const base64 = match[2].replace(/\s+/g, "");
+  if (base64.length === 0) return "invalid";
+  if (base64.length > periscopeImageMaxBase64Bytes) return "too_large";
+  return { mime: match[1], base64 };
+}
+
+function periscopePhotoMediaUrl(env: Env, photoId: number): string | null {
+  const base = env.PUBLIC_BASE_URL?.trim().replace(/\/+$/, "");
+  if (!base) return null;
+  return `${base}/api/fish-image/periscope/${photoId}.jpg`;
+}
+
+function periscopePhotoResponse(row: AquariumPeriscopePhotoRow) {
+  const texted = row.texted_at !== null;
+  return json({
+    ok: true,
+    photoId: row.id,
+    texted,
+    reason: row.text_status ?? (texted ? "sent" : "pending"),
+    sender: row.sender_species,
+  });
+}
+
+async function getAquariumPeriscopePhotoByKey(db: D1Database, clientKey: string) {
+  return db
+    .prepare("SELECT * FROM aquarium_periscope_photos WHERE client_key = ?")
+    .bind(clientKey)
+    .first<AquariumPeriscopePhotoRow>();
+}
+
+async function setAquariumPeriscopePhotoTextStatus(db: D1Database, photoId: number, status: string) {
+  await db
+    .prepare("UPDATE aquarium_periscope_photos SET text_status = ? WHERE id = ?")
+    .bind(status, photoId)
+    .run();
+}
+
+async function choosePeriscopeCaption(db: D1Database, texter: FishTexter, pool: PeriscopeCaptionPool): Promise<{ captionKey: string; message: string }> {
+  const captions = periscopeCaptions[texter][pool];
+  const keys = captions.map((_, index) => `caption:${texter}:${pool}:${index}`);
+  const placeholders = keys.map(() => "?").join(", ");
+  const row = await db
+    .prepare(
+      `SELECT COUNT(DISTINCT reason) AS used, MAX(id) AS last_id
+       FROM fish_notification_history
+       WHERE notification_type = 'periscope_photo'
+        AND status = 'sent'
+        AND reason IN (${placeholders})`,
+    )
+    .bind(...keys)
+    .first<{ used: number; last_id: number | null }>();
+  const used = row?.used ?? 0;
+
+  let index = used;
+  if (used >= captions.length) {
+    const last = row?.last_id
+      ? await db.prepare("SELECT reason FROM fish_notification_history WHERE id = ?").bind(row.last_id).first<{ reason: string | null }>()
+      : null;
+    const lastIndex = last?.reason ? keys.indexOf(last.reason) : -1;
+    const eligible = captions.map((_, i) => i).filter((i) => i !== lastIndex);
+    index = eligible[randomInteger(eligible.length)];
+  }
+
+  return { captionKey: keys[index], message: captions[index] };
+}
+
+// Text the photo from whichever fish is up. Returns what happened so the POST
+// can report it; never throws (a text failure must not 500 the photo save).
+async function sendPeriscopePhotoText(env: Env, photo: AquariumPeriscopePhotoRow, tankMood: AquariumMood): Promise<{ texted: boolean; reason: string; sender: FishTexter | null }> {
+  // Belt and braces: the POST handler already short-circuits, but any future
+  // caller (cron, backfill, test hook) gets the same silence for free.
+  if (await aquariumPeriscopeTextsPaused(env.DB)) {
+    return { texted: false, reason: "paused", sender: null };
+  }
+  let texter: FishTexter | null = null;
+  try {
+    texter = await chooseFishTexter(env.DB);
+    const pool: PeriscopeCaptionPool = photo.tapped ? "tapped" : "auto";
+    const { captionKey, message } = await choosePeriscopeCaption(env.DB, texter, pool);
+    const mediaUrl = periscopePhotoMediaUrl(env, photo.id);
+    const calendar = getHouseholdCalendar();
+    const participation = await getTodayAquariumParticipation(env.DB, calendar);
+    const mood = fishHungerMoodForAquariumMood(tankMood);
+    const hungerScore = hungerScoreForAquariumMood(tankMood);
+    const recipientOptions: SmsRecipientOptions = {};
+    const recordOptions: FishNotificationRecordOptions = {
+      choreDate: calendar.todayDate,
+      completedChoresToday: participation.todayChildCount,
+      fishMoodAtSendTime: tankMood,
+      imageName: `periscope/${photo.id}`,
+      senderSpecies: texter,
+    };
+
+    try {
+      const results = await sendTwilioSms(env, message, recipientOptions, mediaUrl ? [mediaUrl] : []);
+      for (const result of results) {
+        await recordFishNotification(env.DB, "periscope_photo", mood, hungerScore, message, result.recipient, result.providerMessageId, "sent", captionKey, {
+          ...recordOptions,
+          providerStatus: result.providerStatus,
+          diagnosticContext: {
+            sms: await getSmsConfigDiagnostics(env, recipientOptions),
+            provider: { recipient: result.recipient, twilioStatus: result.providerStatus },
+          },
+        });
+      }
+      await env.DB
+        .prepare(
+          `UPDATE aquarium_periscope_photos
+           SET texted_at = datetime('now'), sender_species = ?, caption = ?, text_status = 'sent'
+           WHERE id = ?`,
+        )
+        .bind(texter, message, photo.id)
+        .run();
+      return { texted: true, reason: "sent", sender: texter };
+    } catch (error) {
+      if (error instanceof SmsQuietHoursError) {
+        await recordFishNotification(env.DB, "periscope_photo", mood, hungerScore, message, null, null, "skipped", "quiet_hours", {
+          ...recordOptions,
+          diagnosticContext: error.diagnostics,
+        });
+        await env.DB
+          .prepare("UPDATE aquarium_periscope_photos SET sender_species = ?, caption = ?, text_status = 'quiet_hours' WHERE id = ?")
+          .bind(texter, message, photo.id)
+          .run();
+        return { texted: false, reason: "quiet_hours", sender: texter };
+      }
+      const failure = smsFailureDetails(error);
+      await recordFishNotification(env.DB, "periscope_photo", mood, hungerScore, message, null, null, "failed", captionKey, {
+        ...recordOptions,
+        errorMessage: failure.errorMessage,
+        providerStatus: failure.providerStatus,
+        providerStatusCode: failure.providerStatusCode,
+        providerErrorCode: failure.providerErrorCode,
+        providerErrorMessage: failure.providerErrorMessage,
+        diagnosticContext: failure.diagnosticContext,
+      });
+      await env.DB
+        .prepare("UPDATE aquarium_periscope_photos SET sender_species = ?, caption = ?, text_status = 'failed' WHERE id = ?")
+        .bind(texter, message, photo.id)
+        .run();
+      return { texted: false, reason: "failed", sender: texter };
+    }
+  } catch (error) {
+    console.error("Periscope photo text failed", error);
+    try {
+      await setAquariumPeriscopePhotoTextStatus(env.DB, photo.id, "failed");
+    } catch {
+      // The photo is saved either way.
+    }
+    return { texted: false, reason: "failed", sender: texter };
+  }
+}
+
+// POST /api/aquarium/periscope-photos { imageDataUrl?, tapped, clientKey }
+async function recordAquariumPeriscopePhoto(request: Request, env: Env) {
+  const db = env.DB;
+  const body = await readJson(request);
+  const clientKey = asPeriscopeClientKey(body.clientKey);
+  if (!clientKey) {
+    return badRequest("clientKey must be 1-128 letters, numbers, dots, colons, underscores, or hyphens.");
+  }
+  const tapped = body.tapped === true || body.tapped === 1 || body.tapped === "true";
+  const image = parsePeriscopeImageDataUrl(body.imageDataUrl);
+  if (image === "invalid") {
+    return badRequest("imageDataUrl must be a base64 data URL of type image/jpeg or image/png.");
+  }
+  if (image === "too_large") {
+    return badRequest("imageDataUrl must be at most 400 KB of base64.");
+  }
+
+  await ensureAquarium(db);
+
+  // Idempotent by clientKey: a retry after a lost response gets the original
+  // outcome, and never a second text.
+  const existing = await getAquariumPeriscopePhotoByKey(db, clientKey);
+  if (existing) return periscopePhotoResponse(existing);
+
+  const mood = await getCurrentAquariumMood(db);
+  const inserted = await db
+    .prepare(
+      `INSERT OR IGNORE INTO aquarium_periscope_photos (client_key, mood, tapped, image_mime, image_base64, text_status)
+       VALUES (?, ?, ?, ?, ?, 'pending')`,
+    )
+    .bind(clientKey, mood, tapped ? 1 : 0, image?.mime ?? null, image?.base64 ?? null)
+    .run();
+  const photo = await getAquariumPeriscopePhotoByKey(db, clientKey);
+  if (!photo) {
+    return json({ ok: false, error: "Could not store the periscope photo." }, { status: 500 });
+  }
+  // A concurrent duplicate got there first (the unique index swallowed our
+  // insert) and is (or was) handling the text: report its outcome, never text
+  // twice.
+  if (!inserted.meta.changes || photo.text_status !== "pending") return periscopePhotoResponse(photo);
+
+  // Parent-paused: the photo is still captured and saved (the periscope event
+  // and the parent-log thumbnail keep working), but no fish ever texts it.
+  if (await aquariumPeriscopeTextsPaused(db)) {
+    await setAquariumPeriscopePhotoTextStatus(db, photo.id, "paused");
+    return json({ ok: true, photoId: photo.id, texted: false, reason: "paused", sender: null });
+  }
+
+  // Cooldown: one texted photo per 90 minutes so a Test-button spree can't
+  // spam the household. The photo is still saved and viewable in the log.
+  const recent = await db
+    .prepare(
+      `SELECT id FROM aquarium_periscope_photos
+       WHERE texted_at IS NOT NULL
+        AND id != ?
+        AND datetime(texted_at) >= datetime('now', ?)
+       ORDER BY texted_at DESC
+       LIMIT 1`,
+    )
+    .bind(photo.id, `-${periscopeTextCooldownMinutes} minutes`)
+    .first<{ id: number }>();
+  if (recent) {
+    await setAquariumPeriscopePhotoTextStatus(db, photo.id, "cooldown");
+    return json({ ok: true, photoId: photo.id, texted: false, reason: "cooldown", sender: null });
+  }
+
+  const outcome = await sendPeriscopePhotoText(env, photo, mood);
+  return json({ ok: true, photoId: photo.id, texted: outcome.texted, reason: outcome.reason, sender: outcome.sender });
+}
+
+// GET /api/fish-image/periscope/<id>.jpg — public; Twilio fetches the MMS
+// media from here and the parent text log shows it as a thumbnail. Rows with
+// no stored image get the bundled fallback poster.
+async function getAquariumPeriscopePhotoImage(db: D1Database, photoId: number) {
+  const row = await db
+    .prepare("SELECT image_mime, image_base64 FROM aquarium_periscope_photos WHERE id = ?")
+    .bind(photoId)
+    .first<{ image_mime: string | null; image_base64: string | null }>();
+  if (!row) {
+    return json({ error: "Unknown fish image." }, { status: 404 });
+  }
+  if (row.image_base64 && row.image_mime) {
+    let bytes: Uint8Array | null = null;
+    try {
+      const binary = atob(row.image_base64);
+      bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+    } catch {
+      bytes = null;
+    }
+    if (bytes) {
+      return new Response(bytes, {
+        headers: {
+          "Content-Type": row.image_mime,
+          "Cache-Control": "public, max-age=31536000, immutable",
+          ...corsHeaders,
+        },
+      });
+    }
+  }
+  return new Response(getPeriscopeFallbackPng(), {
+    headers: {
+      "Content-Type": periscopeFallbackMime,
+      "Cache-Control": "public, max-age=86400",
+      ...corsHeaders,
+    },
+  });
 }
 
 async function createDeviceSession(
@@ -3762,93 +5422,55 @@ async function listMembers(db: D1Database, includeInactive = false, includeSmsPr
   return json({ ok: true, members: results });
 }
 
-const choreSelect = `
-  SELECT
-    c.id,
-    c.name,
-    c.description,
-    c.frequency_type,
-    c.assignment_mode,
-    c.assigned_member_id,
-    ${publicMemberNameSql("assignee")} AS assigned_member_name,
-    assignee.avatar_id AS assigned_member_avatar_id,
-    c.alert_if_overdue,
-    COALESCE(c.needs_reminder, 0) AS needs_reminder,
-    COALESCE(c.feeds_aquarium, 1) AS feeds_aquarium,
-    c.active,
-    c.created_at,
-    c.updated_at,
-    obligations.responsible_member_id,
-    ${publicMemberNameSql("responsible")} AS responsible_member_name,
-    responsible.avatar_id AS responsible_member_avatar_id,
-    lc.completed_at AS last_completed_at,
-    ${publicMemberNameSql("fm")} AS last_completed_by,
-    fm.avatar_id AS last_completed_by_avatar_id,
-    0 AS is_due,
-    0 AS is_overdue
-   FROM chores c
-   JOIN (
-    SELECT id AS chore_id, NULL AS responsible_member_id
-    FROM chores
-    WHERE assignment_mode = 'household_anyone'
-    UNION ALL
-    SELECT ca.chore_id, ca.family_member_id AS responsible_member_id
-    FROM chore_assignments ca
-    JOIN chores assigned_chore ON assigned_chore.id = ca.chore_id
-    WHERE ca.active = 1
-      AND assigned_chore.assignment_mode IN ('assigned_individual', 'per_person')
-   ) obligations ON obligations.chore_id = c.id
-   LEFT JOIN family_members assignee ON assignee.id = c.assigned_member_id
-   LEFT JOIN family_members responsible ON responsible.id = obligations.responsible_member_id
-   LEFT JOIN (
-    SELECT chore_id, responsible_member_id, completed_by_member_id, MAX(completed_at) AS completed_at
-    FROM chore_completions
-    GROUP BY chore_id, responsible_member_id
-   ) lc ON lc.chore_id = c.id
-      AND (
-        (obligations.responsible_member_id IS NULL AND lc.responsible_member_id IS NULL)
-        OR lc.responsible_member_id = obligations.responsible_member_id
-      )
-   LEFT JOIN family_members fm ON fm.id = lc.completed_by_member_id
-`;
-
-async function listChores(db: D1Database, memberId: number | null = null) {
+// Chores are wide open (Jeremy, 2026-11-24: "If a chore exists, anyone can log
+// it, and it can be done any number of times during the day"). Every active
+// chore is listed once for everybody; frequency and assignment are ignored
+// (the columns still exist but nothing on the record path reads them).
+// `is_due` now only means "nobody has logged this yet today" - a hint for
+// ordering and for the evening texts, never a gate.
+async function listChores(db: D1Database) {
   const calendar = getHouseholdCalendar();
-  const filters = ["c.active = 1"];
-  const binds: number[] = [];
-
-  if (memberId) {
-    filters.push("(c.assignment_mode = 'household_anyone' OR obligations.responsible_member_id = ?)");
-    binds.push(memberId);
-  }
 
   const { results } = await db
     .prepare(
-      `${choreSelect}
-       WHERE ${filters.join(" AND ")}
-       ORDER BY c.active DESC,
-        CASE c.frequency_type
-          WHEN 'daily' THEN 1
-          WHEN 'weekdays' THEN 2
-          WHEN 'weekends' THEN 3
-          WHEN 'weekly' THEN 4
-          WHEN 'monthly' THEN 5
-          ELSE 6
-        END,
-        responsible.sort_order,
-        c.name`,
+      `SELECT
+        c.id,
+        c.name,
+        c.description,
+        c.frequency_type,
+        c.assignment_mode,
+        c.assigned_member_id,
+        NULL AS assigned_member_name,
+        NULL AS assigned_member_avatar_id,
+        c.alert_if_overdue,
+        COALESCE(c.needs_reminder, 0) AS needs_reminder,
+        COALESCE(c.feeds_aquarium, 1) AS feeds_aquarium,
+        c.active,
+        c.created_at,
+        c.updated_at,
+        NULL AS responsible_member_id,
+        NULL AS responsible_member_name,
+        NULL AS responsible_member_avatar_id,
+        lc.completed_at AS last_completed_at,
+        ${publicMemberNameSql("fm")} AS last_completed_by,
+        fm.avatar_id AS last_completed_by_avatar_id
+       FROM chores c
+       LEFT JOIN (
+        SELECT chore_id, completed_by_member_id, MAX(completed_at) AS completed_at
+        FROM chore_completions
+        GROUP BY chore_id
+       ) lc ON lc.chore_id = c.id
+       LEFT JOIN family_members fm ON fm.id = lc.completed_by_member_id
+       WHERE c.active = 1
+       ORDER BY c.name COLLATE NOCASE`,
     )
-    .bind(...binds)
     .all();
 
-  const chores = results.map((chore) => {
-    const isDue = choreIsDue(chore.frequency_type, chore.last_completed_at, calendar);
-    return {
-      ...chore,
-      is_due: isDue ? 1 : 0,
-      is_overdue: isDue && Number(chore.alert_if_overdue) === 1 ? 1 : 0,
-    };
-  });
+  const chores = results.map((chore) => ({
+    ...chore,
+    is_due: completionIsInPeriod(chore.last_completed_at, calendar.todayStart, calendar.todayEnd) ? 0 : 1,
+    is_overdue: 0,
+  }));
 
   return json({ ok: true, chores });
 }
@@ -4039,10 +5661,10 @@ async function recordCompletion(request: Request, env: Env, ctx: ExecutionContex
     return badRequest("memberId and choreId are required.");
   }
 
-  const [member, obligation] = await Promise.all([
-    getActiveMember(db, memberId),
-    getResponsibleMemberId(db, choreId, memberId),
-  ]);
+  // Wide open: any active member may log any active chore, as often as they
+  // like. There is no assignment check and no once-per-period limit.
+  const [member, chore] = await Promise.all([getActiveMember(db, memberId), getActiveChore(db, choreId)]);
+  const obligation = { chore, responsibleMemberId: null as number | null };
 
   if (!member) {
     return badRequest("Member was not found.");
@@ -4050,10 +5672,6 @@ async function recordCompletion(request: Request, env: Env, ctx: ExecutionContex
 
   if (!obligation.chore) {
     return badRequest("Chore was not found.");
-  }
-
-  if (obligation.chore.assignment_mode !== "household_anyone" && !obligation.responsibleMemberId) {
-    return badRequest("That chore is not assigned to this member.");
   }
 
   const completionSessionId = await createDeviceSession(db, "kiosk", null, "Shared aquarium");
@@ -4362,7 +5980,8 @@ async function saveChore(request: Request, db: D1Database, id: number | null) {
   const body = await readJson(request);
   const name = typeof body.name === "string" ? body.name.trim().slice(0, 100) : "";
   const description = typeof body.description === "string" && body.description.trim() ? body.description.trim().slice(0, 500) : null;
-  const frequencyType = isFrequencyType(body.frequency_type) ? body.frequency_type : null;
+  // Frequency no longer does anything; default it so the parent form need not send one.
+  const frequencyType = isFrequencyType(body.frequency_type) ? body.frequency_type : "as_needed";
   const assignmentMode = isAssignmentMode(body.assignment_mode) ? body.assignment_mode : "household_anyone";
   const assignmentMemberIds =
     assignmentMode === "household_anyone"
@@ -4378,8 +5997,8 @@ async function saveChore(request: Request, db: D1Database, id: number | null) {
   const feedsAquarium = asActiveFlag(body.feeds_aquarium, 1);
   const active = asActiveFlag(body.active);
 
-  if (!name || !frequencyType) {
-    return badRequest("Chore name and frequency type are required.");
+  if (!name) {
+    return badRequest("Chore name is required.");
   }
 
   if (assignmentMode === "assigned_individual" && assignmentMemberIds.length !== 1) {
@@ -4886,7 +6505,8 @@ async function handleApiRequest(request: Request, env: Env, ctx: ExecutionContex
     if (request.method === "GET" && memberChoresMatch) {
       const member = await getActiveMember(env.DB, Number(memberChoresMatch[1]));
       if (!member) return badRequest("Member was not found.");
-      return listChores(env.DB, Number(memberChoresMatch[1]));
+      // Same list for everyone: no chore is reserved for a particular member.
+      return listChores(env.DB);
     }
 
     if (request.method === "GET" && memberBugsMatch) {
@@ -4910,11 +6530,34 @@ async function handleApiRequest(request: Request, env: Env, ctx: ExecutionContex
     }
 
     if (request.method === "GET" && url.pathname === "/api/aquarium") {
-      return listAquarium(env.DB, env);
+      return listAquarium(env.DB, env, url.searchParams.get("debug") === "1");
+    }
+
+    if (request.method === "GET" && url.pathname === "/api/aquarium/leaderboard") {
+      const range = url.searchParams.get("range") ?? "today";
+      if (!isAquariumLeaderboardRange(range)) return badRequest("Unknown leaderboard range.");
+      return listAquariumLeaderboard(env.DB, range);
     }
 
     if (request.method === "POST" && url.pathname === "/api/aquarium/hook-take") {
-      return takeAquariumFishFromHook(request, env.DB);
+      return takeAquariumFishFromHook(request, env.DB, env);
+    }
+
+    if (request.method === "POST" && url.pathname === "/api/aquarium/periscope-photos") {
+      return recordAquariumPeriscopePhoto(request, env);
+    }
+
+    if (request.method === "POST" && url.pathname === "/api/aquarium/turtle/pearl") {
+      return catchAquariumTurtlePearl(env.DB);
+    }
+
+    if (request.method === "POST" && url.pathname === "/api/aquarium/cat-sightings") {
+      return recordAquariumCatSighting(request, env);
+    }
+
+    if (request.method === "POST" && url.pathname === "/api/admin/aquarium/turtle") {
+      if (!requireParentPin(request, env)) return unauthorized();
+      return overrideAquariumTurtle(request, env.DB);
     }
 
     if (request.method === "GET" && url.pathname === "/api/notes") {
@@ -4954,6 +6597,16 @@ async function handleApiRequest(request: Request, env: Env, ctx: ExecutionContex
       return json(await getStoryForMember(env.DB, memberId));
     }
 
+    // Public "Nemo-Cam" periscope photos: /api/fish-image/periscope/<id>.jpg
+    if (request.method === "GET" && url.pathname.startsWith("/api/fish-image/periscope/") && url.pathname.endsWith(".jpg")) {
+      const rawId = url.pathname.slice("/api/fish-image/periscope/".length, -".jpg".length);
+      const photoId = /^[0-9]{1,12}$/.test(rawId) ? Number(rawId) : null;
+      if (!photoId) {
+        return json({ error: "Unknown fish image." }, { status: 404 });
+      }
+      return getAquariumPeriscopePhotoImage(env.DB, photoId);
+    }
+
     // Public BennyFish MMS images (Twilio fetches these; no auth, cache hard).
     if (request.method === "GET" && url.pathname.startsWith("/api/fish-image/benny-") && url.pathname.endsWith(".png")) {
       const imageMood = url.pathname.slice("/api/fish-image/benny-".length, -".png".length);
@@ -4961,6 +6614,57 @@ async function handleApiRequest(request: Request, env: Env, ctx: ExecutionContex
         return json({ error: "Unknown fish image." }, { status: 404 });
       }
       return new Response(getBennyImagePng(imageMood), {
+        headers: {
+          "Content-Type": "image/png",
+          "Cache-Control": "public, max-age=31536000, immutable",
+          ...corsHeaders,
+        },
+      });
+    }
+
+    if (request.method === "GET" && url.pathname === "/api/aquarium/bottle-note") {
+      return getBottleNote(env.DB);
+    }
+
+    // Public Evening Edition MMS art: /api/fish-image/evening-<series>-<good|bad>-<n>.png
+    if (request.method === "GET" && url.pathname.startsWith("/api/fish-image/evening-") && url.pathname.endsWith(".png")) {
+      const name = url.pathname.slice("/api/fish-image/".length, -".png".length);
+      if (!isEveningArtName(name)) {
+        return json({ error: "Unknown fish image." }, { status: 404 });
+      }
+      return new Response(getEveningArtPng(name), {
+        headers: {
+          "Content-Type": "image/png",
+          "Cache-Control": "public, max-age=31536000, immutable",
+          ...corsHeaders,
+        },
+      });
+    }
+
+    // Public MMS art for the other texting fish: /api/fish-image/<species>-<mood>.png
+    if (request.method === "GET" && url.pathname.startsWith("/api/fish-image/") && url.pathname.endsWith(".png")) {
+      const name = url.pathname.slice("/api/fish-image/".length, -".png".length);
+      const dash = name.indexOf("-");
+      const species = dash > 0 ? name.slice(0, dash) : "";
+      const imageMood = dash > 0 ? name.slice(dash + 1) : "";
+      if (isTexterSpecies(species) && isTexterImageMood(imageMood)) {
+        return new Response(getTexterImagePng(species, imageMood), {
+          headers: {
+            "Content-Type": "image/png",
+            "Cache-Control": "public, max-age=31536000, immutable",
+            ...corsHeaders,
+          },
+        });
+      }
+    }
+
+    // Public "Worm & Hook" MISSING-poster MMS images, one per hookable species.
+    if (request.method === "GET" && url.pathname.startsWith("/api/fish-image/hook-") && url.pathname.endsWith(".png")) {
+      const species = url.pathname.slice("/api/fish-image/hook-".length, -".png".length);
+      if (!isHookImageSpecies(species)) {
+        return json({ error: "Unknown fish image." }, { status: 404 });
+      }
+      return new Response(getHookImagePng(species), {
         headers: {
           "Content-Type": "image/png",
           "Cache-Control": "public, max-age=31536000, immutable",
@@ -5078,6 +6782,18 @@ async function handleApiRequest(request: Request, env: Env, ctx: ExecutionContex
     }
 
     if (request.method === "POST" && url.pathname === "/api/admin/fish-notifications/daily-mood/run") {
+      if (EVENING_EDITION_MODE) {
+        // Optional ?series=&tier=&art= let a parent preview any series/day.
+        const series = url.searchParams.get("series");
+        const tier = url.searchParams.get("tier");
+        const art = url.searchParams.get("art");
+        const result = await runEveningEdition(env, "manual_run", {
+          series: isEveningSeries(series) ? series : undefined,
+          tier: isEveningTier(tier) ? tier : undefined,
+          art: art === null ? undefined : art === "1" || art === "true",
+        });
+        return json({ ok: true, result });
+      }
       const result = await runDailyBennyMoodMessage(env, "manual_run");
       return json({ ok: true, result });
     }
@@ -5105,13 +6821,32 @@ export default {
       return json({ ok: false, error: "Internal server error." }, { status: 500 });
     }
   },
-  // Hourly cron: fish hunger + reward thank-you + daily mood notifications.
-  async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+  // Hourly cron: daily mood + fish hunger + reward thank-you notifications.
+  // The evening five-minute cron only hatches eggs. It shares minute :00 with
+  // the hourly cron, which used to run every SMS job twice at once (double
+  // hunger texts in the evening).
+  async scheduled(controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
     ctx.waitUntil(
       (async () => {
-        await runFishHungerNotification(env);
-        await runFishRewardThankYouNotifications(env);
-        await runDailyBennyMoodMessage(env);
+        if (controller.cron === hourlyCronExpression && (await claimFishSmsTick(env.DB))) {
+          // Daily mood first so an 8pm despair check-in suppresses the
+          // same-mood hunger text (shared cooldown) instead of doubling it.
+          if (EVENING_EDITION_MODE) {
+            // One Evening Edition text replaces the mood check-in AND the
+            // hunger nudges (group + per-kid).
+            await runEveningEdition(env);
+          } else {
+            await runDailyBennyMoodMessage(env);
+            await runFishHungerNotification(env);
+          }
+          if (!EVENING_EDITION_MODE || EVENING_EDITION_KEEPS_REWARD_THANK_YOU) {
+            await runFishRewardThankYouNotifications(env);
+          }
+        }
+        // Eggs are scheduled to the minute inside the 6-8pm window; the
+        // five-minute cron in that window makes them hatch on time even when
+        // nobody has the tank open.
+        await hatchDueEggs(env.DB);
       })().catch((error) => {
         console.error("Scheduled fish SMS failed", error);
       }),
