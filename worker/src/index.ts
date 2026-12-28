@@ -5,6 +5,7 @@ import { getTexterImagePng, isTexterImageMood, isTexterSpecies, type TexterSpeci
 import type { BennyImageMood } from "./bennyFish";
 import { nextHatchWindowTime } from "./eggWindow";
 import { FISH_TALK_PREFIX, handleFishTalkRequest, type FishTalkEnv } from "./fishTalk";
+import { createFishTalkOpenAi } from "./fishTalkOpenAi";
 import { createFishTalkStore } from "./fishTalkStore";
 import { isInsideHouseholdQuietHours } from "./workdayQuiet";
 import {
@@ -6683,7 +6684,19 @@ async function handleApiRequest(request: Request, env: Env, ctx: ExecutionContex
 
     // Talking fish lab (voices, transcription, replies). PIN already checked.
     if (url.pathname.startsWith(FISH_TALK_PREFIX)) {
-      const response = await handleFishTalkRequest(request, env, url.pathname, createFishTalkStore(env.DB));
+      const response = await handleFishTalkRequest(request, env, url.pathname, {
+        ...createFishTalkStore(env.DB),
+        // Only with a key: until then the lab runs on Workers AI alone.
+        openai: env.OPENAI_API_KEY
+          ? createFishTalkOpenAi(env.OPENAI_API_KEY, {
+              models: {
+                voice: env.FISH_TALK_OPENAI_VOICE_MODEL,
+                transcription: env.FISH_TALK_OPENAI_TRANSCRIPTION_MODEL,
+                reply: env.FISH_TALK_OPENAI_REPLY_MODEL,
+              },
+            })
+          : undefined,
+      });
       const headers = new Headers(response.headers);
       for (const [name, value] of Object.entries(corsHeaders)) headers.set(name, value);
       return new Response(response.body, { status: response.status, headers });

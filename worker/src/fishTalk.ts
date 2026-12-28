@@ -10,6 +10,10 @@
 //   reply       text -> a chat model on Workers AI           -> one short line
 //               (or Claude, through the Messages API, once a key is added)
 //
+// With an OPENAI_API_KEY secret, all three can go to OpenAI instead
+// (./fishTalkOpenAi.ts), and do by default: that takes the lab off
+// Cloudflare's free daily allowance, which the voice uses up fastest.
+//
 // This module never touches D1 itself. index.ts hands it a small store
 // (./fishTalkStore.ts) for the two things worth keeping: the daily call count
 // and the trial's scorecard. Face recognition never comes near the Worker at
@@ -22,8 +26,14 @@ export interface FishTalkEnv {
   AI?: Ai;
   /** Optional Worker secret. With it, replies can come from Claude instead. */
   ANTHROPIC_API_KEY?: string;
-  /** "workers-ai" (the default, needs no key) or "claude". */
+  /** Optional Worker secret. With it, voice, hearing and replies can come from OpenAI. */
+  OPENAI_API_KEY?: string;
+  /** "workers-ai", "openai" or "claude". Unset: OpenAI when it has a key, otherwise Workers AI. */
   FISH_TALK_REPLY_PROVIDER?: string;
+  /** Overrides for the OpenAI models, so a rename there needs no new code. */
+  FISH_TALK_OPENAI_VOICE_MODEL?: string;
+  FISH_TALK_OPENAI_TRANSCRIPTION_MODEL?: string;
+  FISH_TALK_OPENAI_REPLY_MODEL?: string;
   /** Workers AI chat model for replies. */
   FISH_TALK_WORKERS_AI_MODEL?: string;
   /** "true" switches the paid routes on. */
@@ -32,8 +42,35 @@ export interface FishTalkEnv {
   FISH_TALK_MODEL?: string;
   /** Ceiling on paid calls per UTC day. */
   FISH_TALK_DAILY_LIMIT?: string;
-  /** "nova-3" (the default) or "whisper". */
+  /** "nova-3", "whisper" or "openai". Unset: OpenAI when it has a key, otherwise Nova-3. */
   FISH_TALK_TRANSCRIPTION?: string;
+}
+
+/** A call to OpenAI that did not work, already worded for the page. */
+export type OpenAiFailure = { ok: false; status: number; error: string; detail?: string };
+
+/** The four kinds of token OpenAI's audio model bills at different prices. */
+export type OpenAiVoiceUsage = {
+  textInTokens: number;
+  textOutTokens: number;
+  audioInTokens: number;
+  audioOutTokens: number;
+};
+
+/** The OpenAI calls the lab makes. Built by ./fishTalkOpenAi.ts when a key exists. */
+export interface FishTalkOpenAi {
+  models: { voice: string; transcription: string; reply: string };
+  voices: readonly { id: string; note: string }[];
+  speak(input: {
+    text: string;
+    voice: string;
+    style: string;
+  }): Promise<{ ok: true; audio: string; format: "mp3"; spoken: string; usage: OpenAiVoiceUsage } | OpenAiFailure>;
+  transcribe(wav: Uint8Array): Promise<{ ok: true; text: string } | OpenAiFailure>;
+  reply(
+    system: string,
+    messages: ChatMessage[],
+  ): Promise<{ ok: true; text: string; refused: boolean; inputTokens: number; outputTokens: number } | OpenAiFailure>;
 }
 
 /** Counts paid calls per UTC day somewhere that outlives a Worker instance. */
@@ -58,6 +95,8 @@ export interface FishTalkDeps {
   now?: () => number;
   counter?: FishTalkCounter;
   results?: FishTalkResultsStore;
+  /** Present only when the Worker has an OpenAI key. */
+  openai?: FishTalkOpenAi;
 }
 
 export const FISH_IDS = ["benny", "pufferfish"] as const;
@@ -73,8 +112,14 @@ export const WHISPER_MODEL = "@cf/openai/whisper-large-v3-turbo";
 export const DEFAULT_REPLY_MODEL = "claude-haiku-5-5";
 export const DEFAULT_WORKERS_AI_REPLY_MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
 
-export const REPLY_PROVIDERS = ["workers-ai", "claude"] as const;
+export const REPLY_PROVIDERS = ["workers-ai", "openai", "claude"] as const;
 export type ReplyProvider = (typeof REPLY_PROVIDERS)[number];
+
+export const TRANSCRIPTION_PROVIDERS = ["workers-ai", "openai"] as const;
+export type TranscriptionProvider = (typeof TRANSCRIPTION_PROVIDERS)[number];
+
+/** How the page names an OpenAI voice, so one `voice` field covers both clouds. */
+export const OPENAI_VOICE_PREFIX = "openai:";
 
 export const fishTalkLimits = {
   /** Characters in one spoken line. */
@@ -89,6 +134,8 @@ export const fishTalkLimits = {
   audioBytes: 1_050_000,
   speakerNameChars: 40,
   dailyCalls: 200,
+  /** Characters of written direction for an OpenAI voice. */
+  styleChars: 400,
   /** Characters of saved scorecard JSON. */
   resultsChars: 200_000,
 } as const;
@@ -306,6 +353,16 @@ export function replyRequestOptions(model: string): {
   return { max_tokens: 2048, output_config: { effort: "low" } };
 }
 
+/** A voice direction typed on the page, as one tidy line within the limit. */
+export function cleanVoiceStyle(value: unknown): string {
+  if (typeof value !== "string") return "";
+  return value
+    .replace(/[\u0000-\u001f\u007f]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, fishTalkLimits.styleChars);
+}
+
 /** Makes a model's text safe to hand to a voice: one line, unquoted, within the spoken limit. */
 export function tidyReply(raw: string): string {
   let text = raw
@@ -382,23 +439,52 @@ const claudeModel = (env: FishTalkEnv) => env.FISH_TALK_MODEL?.trim() || DEFAULT
 const workersAiReplyModel = (env: FishTalkEnv) =>
   env.FISH_TALK_WORKERS_AI_MODEL?.trim() || DEFAULT_WORKERS_AI_REPLY_MODEL;
 
-const isReplyProvider = (value: unknown): value is ReplyProvider => value === "workers-ai" || value === "claude";
+const isReplyProvider = (value: unknown): value is ReplyProvider =>
+  value === "workers-ai" || value === "openai" || value === "claude";
+
+const isTranscriptionProvider = (value: unknown): value is TranscriptionProvider =>
+  value === "workers-ai" || value === "openai";
+
+const openAiAvailable = (env: FishTalkEnv) => Boolean(env.OPENAI_API_KEY);
 
 const providerAvailable = (env: FishTalkEnv, provider: ReplyProvider) =>
-  provider === "claude" ? Boolean(env.ANTHROPIC_API_KEY) : Boolean(env.AI);
+  provider === "claude" ? Boolean(env.ANTHROPIC_API_KEY) : provider === "openai" ? openAiAvailable(env) : Boolean(env.AI);
+
+const providerNotSetUp = (provider: ReplyProvider | TranscriptionProvider) =>
+  provider === "claude"
+    ? "Claude is not set up: add ANTHROPIC_API_KEY as a Worker secret."
+    : provider === "openai"
+      ? "OpenAI is not set up: add OPENAI_API_KEY as a Worker secret."
+      : "Cloudflare Workers AI is not set up: the Worker has no AI binding.";
 
 /**
- * Which service writes the reply. Workers AI is the default because it needs
- * no key. The page may ask for the other one; a provider that is not set up
- * is never chosen in place of one that is.
+ * Which service writes the reply. The page may ask for one; otherwise the
+ * Worker's setting decides; otherwise OpenAI once it has a key (adding the
+ * key is how the household says "use this"), then Workers AI, which needs
+ * none. A provider that is not set up is never chosen in place of one that is.
  */
 export function chooseReplyProvider(env: FishTalkEnv, requested?: unknown): ReplyProvider {
   if (isReplyProvider(requested) && providerAvailable(env, requested)) return requested;
   const configured = env.FISH_TALK_REPLY_PROVIDER?.trim();
   if (isReplyProvider(configured) && providerAvailable(env, configured)) return configured;
+  if (providerAvailable(env, "openai")) return "openai";
   if (providerAvailable(env, "workers-ai")) return "workers-ai";
   return providerAvailable(env, "claude") ? "claude" : "workers-ai";
 }
+
+/** Which service turns a recording into words, by the same rules. */
+export function chooseTranscriptionProvider(env: FishTalkEnv, requested?: unknown): TranscriptionProvider {
+  const available = (provider: TranscriptionProvider) => (provider === "openai" ? openAiAvailable(env) : Boolean(env.AI));
+  if (isTranscriptionProvider(requested) && available(requested)) return requested;
+  const configured = env.FISH_TALK_TRANSCRIPTION?.trim().toLowerCase();
+  if (configured === "openai" && available("openai")) return "openai";
+  if ((configured === "nova-3" || configured === "whisper") && available("workers-ai")) return "workers-ai";
+  if (available("openai")) return "openai";
+  return "workers-ai";
+}
+
+const openAiFailed = (failure: OpenAiFailure) =>
+  fail(failure.status, failure.error, failure.detail ? { detail: failure.detail } : {});
 
 async function readBody(request: Request): Promise<Record<string, unknown> | null> {
   try {
@@ -427,6 +513,13 @@ function workersAiFailure(error: unknown, what: string): Response {
 async function status(env: FishTalkEnv, now: number, deps: FishTalkDeps): Promise<Response> {
   const today = utcDay(now);
   const provider = chooseReplyProvider(env);
+  const hearing = chooseTranscriptionProvider(env);
+  const openai = openAiAvailable(env) ? deps.openai : undefined;
+  const replyModels: Record<ReplyProvider, string> = {
+    "workers-ai": workersAiReplyModel(env),
+    openai: openai?.models.reply ?? "",
+    claude: claudeModel(env),
+  };
   return ok({
     enabled: isEnabled(env),
     voice: {
@@ -435,24 +528,36 @@ async function status(env: FishTalkEnv, now: number, deps: FishTalkDeps): Promis
       model: SPEECH_MODEL,
       voices: auraVoices,
       defaults: defaultFishVoices,
+      // A second set of voices, named with a prefix so `speak` can tell them apart.
+      openai: {
+        available: Boolean(openai),
+        model: openai?.models.voice ?? "",
+        voices: (openai?.voices ?? []).map((voice) => ({ id: `${OPENAI_VOICE_PREFIX}${voice.id}`, name: voice.id, note: voice.note })),
+        styleChars: fishTalkLimits.styleChars,
+      },
     },
     transcription: {
-      available: Boolean(env.AI),
-      provider: "Cloudflare Workers AI",
-      model: transcriptionModel(env),
+      available: hearing === "openai" ? Boolean(openai) : Boolean(env.AI),
+      provider: hearing,
+      model: hearing === "openai" ? (openai?.models.transcription ?? "") : transcriptionModel(env),
+      providers: [
+        { id: "workers-ai", name: "Cloudflare Workers AI", model: transcriptionModel(env), available: Boolean(env.AI) },
+        { id: "openai", name: "OpenAI", model: openai?.models.transcription ?? "", available: Boolean(openai) },
+      ],
     },
     conversation: {
-      available: providerAvailable(env, provider),
+      available: provider === "openai" ? Boolean(openai) : providerAvailable(env, provider),
       provider,
-      model: provider === "claude" ? claudeModel(env) : workersAiReplyModel(env),
+      model: replyModels[provider],
       providers: [
         {
           id: "workers-ai",
           name: "Cloudflare Workers AI",
-          model: workersAiReplyModel(env),
+          model: replyModels["workers-ai"],
           available: providerAvailable(env, "workers-ai"),
         },
-        { id: "claude", name: "Claude", model: claudeModel(env), available: providerAvailable(env, "claude") },
+        { id: "openai", name: "OpenAI", model: replyModels.openai, available: Boolean(openai) },
+        { id: "claude", name: "Claude", model: replyModels.claude, available: providerAvailable(env, "claude") },
       ],
     },
     limits: { ...fishTalkLimits, dailyCalls: dailyLimit(env) },
@@ -461,14 +566,45 @@ async function status(env: FishTalkEnv, now: number, deps: FishTalkDeps): Promis
   });
 }
 
-async function speak(body: Record<string, unknown>, env: FishTalkEnv): Promise<Response> {
-  if (!env.AI) return fail(503, "Cloud voice is not set up: the Worker has no AI binding.");
+/**
+ * An OpenAI voice. Answers as JSON, not bytes: the clip in base64, the words
+ * the model actually said (it can stray from the line) and what it cost.
+ */
+async function speakWithOpenAi(
+  text: string,
+  voice: string,
+  style: unknown,
+  env: FishTalkEnv,
+  deps: FishTalkDeps,
+): Promise<Response> {
+  const openai = openAiAvailable(env) ? deps.openai : undefined;
+  if (!openai) return fail(503, providerNotSetUp("openai"));
+  const id = voice.slice(OPENAI_VOICE_PREFIX.length);
+  if (!openai.voices.some((entry) => entry.id === id)) return fail(400, "Unknown voice.");
 
+  const result = await openai.speak({ text, voice: id, style: cleanVoiceStyle(style) });
+  if (!result.ok) return openAiFailed(result);
+  return ok({
+    audio: result.audio,
+    format: result.format,
+    spoken: result.spoken,
+    usage: result.usage,
+    provider: "openai",
+    model: openai.models.voice,
+  });
+}
+
+async function speak(body: Record<string, unknown>, env: FishTalkEnv, deps: FishTalkDeps): Promise<Response> {
   const text = typeof body.text === "string" ? body.text.replace(/\s+/g, " ").trim() : "";
   if (!text) return fail(400, "Nothing to say.");
   if (text.length > fishTalkLimits.speakChars) {
     return fail(400, `Keep spoken lines to ${fishTalkLimits.speakChars} characters.`);
   }
+  if (typeof body.voice === "string" && body.voice.startsWith(OPENAI_VOICE_PREFIX)) {
+    return speakWithOpenAi(text, body.voice, body.style, env, deps);
+  }
+
+  if (!env.AI) return fail(503, "Cloud voice is not set up: the Worker has no AI binding.");
   if (!isAuraVoiceId(body.voice)) return fail(400, "Unknown voice.");
 
   try {
@@ -516,8 +652,14 @@ export function readNovaTranscript(result: unknown): string {
  * A recording sent as WAV bytes: what the page does. The bytes go to the
  * model as they are, so the Worker spends no time re-encoding them.
  */
-async function transcribeBytes(request: Request, env: FishTalkEnv): Promise<Response> {
-  if (!env.AI) return fail(503, "Transcription is not set up: the Worker has no AI binding.");
+async function transcribeBytes(request: Request, env: FishTalkEnv, deps: FishTalkDeps): Promise<Response> {
+  // The page can name the service in the address, since the body is the recording.
+  const asked = new URL(request.url).searchParams.get("provider");
+  if (asked !== null && !isTranscriptionProvider(asked)) return fail(400, "Unknown transcription provider.");
+  const provider = chooseTranscriptionProvider(env, asked);
+  const openai = openAiAvailable(env) ? deps.openai : undefined;
+  if (asked === "openai" && !openai) return fail(503, providerNotSetUp("openai"));
+  if (provider === "workers-ai" && !env.AI) return fail(503, "Transcription is not set up: the Worker has no AI binding.");
 
   const declared = Number(request.headers.get("content-length") ?? 0);
   if (declared > fishTalkLimits.audioBytes) return fail(413, "That recording is too long.");
@@ -527,6 +669,14 @@ async function transcribeBytes(request: Request, env: FishTalkEnv): Promise<Resp
   if (bytes.length < 44 || bytes[0] !== 0x52 || bytes[1] !== 0x49 || bytes[2] !== 0x46 || bytes[3] !== 0x46) {
     return fail(400, "Send a WAV recording.");
   }
+
+  if (provider === "openai") {
+    if (!openai) return fail(503, providerNotSetUp("openai"));
+    const result = await openai.transcribe(bytes);
+    if (!result.ok) return openAiFailed(result);
+    return ok({ text: result.text, provider: "openai", model: openai.models.transcription });
+  }
+  if (!env.AI) return fail(503, "Transcription is not set up: the Worker has no AI binding.");
 
   const run = env.AI.run as unknown as BindingRun;
   const audio = () => ({ body: new Blob([bytes], { type: "audio/wav" }).stream(), contentType: "audio/wav" });
@@ -538,7 +688,7 @@ async function transcribeBytes(request: Request, env: FishTalkEnv): Promise<Resp
       vad_filter: true,
       initial_prompt: whisperPrompt([]),
     })) as { text?: string };
-    return ok({ text: (result.text ?? "").trim(), model: WHISPER_MODEL });
+    return ok({ text: (result.text ?? "").trim(), provider: "workers-ai", model: WHISPER_MODEL });
   };
 
   const model = transcriptionModel(env);
@@ -550,7 +700,7 @@ async function transcribeBytes(request: Request, env: FishTalkEnv): Promise<Resp
       punctuate: true,
       smart_format: true,
     });
-    return ok({ text: readNovaTranscript(result), model: TRANSCRIPTION_MODEL });
+    return ok({ text: readNovaTranscript(result), provider: "workers-ai", model: TRANSCRIPTION_MODEL });
   } catch (error) {
     // Out of allowance is out of allowance for both; anything else, try the other model once.
     const failure = workersAiFailure(error, "Transcription");
@@ -733,6 +883,30 @@ async function replyWithClaude(
   return ok({ reply: spoken, refused: false, provider: "claude", model, usage: usageOut });
 }
 
+async function replyWithOpenAi(
+  env: FishTalkEnv,
+  fish: FishId,
+  system: string,
+  messages: ChatMessage[],
+  deps: FishTalkDeps,
+): Promise<Response> {
+  const openai = openAiAvailable(env) ? deps.openai : undefined;
+  if (!openai) return fail(503, providerNotSetUp("openai"));
+  const model = openai.models.reply;
+
+  const result = await openai.reply(system, messages);
+  if (!result.ok) return openAiFailed(result);
+  const usageOut = { inputTokens: result.inputTokens, outputTokens: result.outputTokens };
+
+  // A decline arrives as a normal answer. Stay in character, and tell the page it happened.
+  if (result.refused) {
+    return ok({ reply: fishCharacters[fish].refusal, refused: true, provider: "openai", model, usage: usageOut });
+  }
+  const spoken = tidyReply(result.text);
+  if (!spoken) return fail(502, "The fish had nothing to say. Try again.", { model, provider: "openai" });
+  return ok({ reply: spoken, refused: false, provider: "openai", model, usage: usageOut });
+}
+
 async function reply(body: Record<string, unknown>, env: FishTalkEnv, deps: FishTalkDeps): Promise<Response> {
   if (!isFishId(body.fish)) return fail(400, "Unknown fish.");
 
@@ -743,12 +917,7 @@ async function reply(body: Record<string, unknown>, env: FishTalkEnv, deps: Fish
   }
   if (body.provider !== undefined && !isReplyProvider(body.provider)) return fail(400, "Unknown reply provider.");
   if (isReplyProvider(body.provider) && !providerAvailable(env, body.provider)) {
-    return fail(
-      503,
-      body.provider === "claude"
-        ? "Claude is not set up: add ANTHROPIC_API_KEY as a Worker secret."
-        : "Conversation is not set up: the Worker has no AI binding.",
-    );
+    return fail(503, providerNotSetUp(body.provider));
   }
 
   const fish = body.fish;
@@ -758,9 +927,9 @@ async function reply(body: Record<string, unknown>, env: FishTalkEnv, deps: Fish
   });
   const messages = toClaudeMessages(body.history, text);
 
-  return chooseReplyProvider(env, body.provider) === "claude"
-    ? replyWithClaude(env, fish, system, messages, deps)
-    : replyWithWorkersAi(env, system, messages);
+  const provider = chooseReplyProvider(env, body.provider);
+  if (provider === "openai") return replyWithOpenAi(env, fish, system, messages, deps);
+  return provider === "claude" ? replyWithClaude(env, fish, system, messages, deps) : replyWithWorkersAi(env, system, messages);
 }
 
 // ------------------------------------------------------------------- results
@@ -832,7 +1001,7 @@ export async function handleFishTalkRequest(
   // A recording arrives as plain WAV bytes, not JSON.
   if (route === "transcribe" && (request.headers.get("content-type") ?? "").toLowerCase().startsWith("audio/")) {
     if (!(await takeCall(env, now, deps))) return limitReached();
-    return transcribeBytes(request, env);
+    return transcribeBytes(request, env, deps);
   }
 
   const body = await readBody(request);
@@ -840,7 +1009,7 @@ export async function handleFishTalkRequest(
 
   if (!(await takeCall(env, now, deps))) return limitReached();
 
-  if (route === "speak") return speak(body, env);
+  if (route === "speak") return speak(body, env, deps);
   if (route === "transcribe") return transcribe(body, env);
   return reply(body, env, deps);
 }

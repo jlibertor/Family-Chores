@@ -91,7 +91,7 @@ test('status says what is set up without needing the switch on', async () => {
   assert.equal(body.conversation.model, DEFAULT_WORKERS_AI_REPLY_MODEL)
   assert.deepEqual(
     body.conversation.providers.map((provider) => [provider.id, provider.available]),
-    [['workers-ai', true], ['claude', false]],
+    [['workers-ai', true], ['openai', false], ['claude', false]],
   )
   assert.equal(body.voice.voices.length, auraVoices.length)
   assert.deepEqual(body.voice.defaults, defaultFishVoices)
@@ -776,7 +776,7 @@ test('a recording sent as bytes goes to Nova-3 untouched, with punctuation asked
   const sentBytes = wavBytes(2)
   const response = await call(postWav(sentBytes), { ...enabled, AI: ai })
   assert.equal(response.status, 200)
-  assert.deepEqual(await response.json(), { ok: true, text: 'Benny, what time is it?', model: TRANSCRIPTION_MODEL })
+  assert.deepEqual(await response.json(), { ok: true, text: 'Benny, what time is it?', provider: 'workers-ai', model: TRANSCRIPTION_MODEL })
 
   assert.equal(ai.calls.length, 1)
   const { model, inputs } = ai.calls[0]
@@ -820,7 +820,7 @@ test('if Nova-3 fails, Whisper is tried once with the same recording', async () 
     return { text: ' Benny what time is it ' }
   })
   const response = await call(postWav(wavBytes()), { ...enabled, AI: ai })
-  assert.deepEqual(await response.json(), { ok: true, text: 'Benny what time is it', model: WHISPER_MODEL })
+  assert.deepEqual(await response.json(), { ok: true, text: 'Benny what time is it', provider: 'workers-ai', model: WHISPER_MODEL })
   assert.deepEqual(ai.calls.map((entry) => entry.model), [TRANSCRIPTION_MODEL, WHISPER_MODEL])
   assert.equal(ai.calls[1].inputs.audio.contentType, 'audio/wav')
 

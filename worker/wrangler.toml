@@ -38,6 +38,16 @@ FISH_TALK_ENABLED = "true"
 # (wrangler secret put ANTHROPIC_API_KEY) and pick Claude on the lab page, or
 # set FISH_TALK_REPLY_PROVIDER = "claude" to make it the default.
 FISH_TALK_MODEL = "claude-haiku-5-5"
+# Optional: OpenAI for the lab's hearing, replies and voice, which takes it
+# off Cloudflare's free daily AI allowance. Add the secret
+# (wrangler secret put OPENAI_API_KEY). From then on hearing and replies go to
+# OpenAI unless the lab page picks otherwise, and each fish gains an "OpenAI
+# voice" on the Voices tab. To keep Cloudflare as the default with a key
+# present, set FISH_TALK_REPLY_PROVIDER = "workers-ai" and
+# FISH_TALK_TRANSCRIPTION = "nova-3". OpenAI renames models often; these
+# override the ones in worker/src/fishTalkOpenAi.ts without a code change:
+# FISH_TALK_OPENAI_VOICE_MODEL, FISH_TALK_OPENAI_TRANSCRIPTION_MODEL,
+# FISH_TALK_OPENAI_REPLY_MODEL.
 
 # Configure the real parent PIN as a Cloudflare secret:
 # wrangler secret put PARENT_PIN
