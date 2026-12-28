@@ -152,3 +152,8 @@ database/prod-backup-*.sql
 # Build output by workspace
 frontend/dist/
 worker/dist/
+
+# Parked leftovers and scratch output
+_to_delete/
+tmp/
+Claude outputs/
