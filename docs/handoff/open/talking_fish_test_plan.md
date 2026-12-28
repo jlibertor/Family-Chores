@@ -41,10 +41,10 @@ Everything lives in one plain panel, **Parent → Talking fish lab**, behind the
 
 1. Open **Voices**. Pick tablet or cloud. Play Benny and Play Pufferfish speak the same line ("Judy, did you hear that? I think someone just opened the fish food."), or any custom text. Cloud clips are loudness-matched to each other and cached, so replays cost nothing.
 2. Swap voices and the speed-and-pitch slider until each fish sounds right. Mark the engine to keep for each fish.
-3. **Blind round:** one adult stands across the kitchen. The lab plays a hidden, shuffled fish; the listener calls out who it was; the operator taps the answer. Ten plays per adult.
+3. **Blind round:** one adult stands across the kitchen. The lab plays a hidden, shuffled character; the listener calls out who it was; the operator taps the answer. Twelve plays per adult: two of each of the six characters (it was ten when there were two fish).
 4. **Ten in a row:** ten different lines per fish, back to back. Then each adult rates clarity, naturalness and personality from 1 to 5 and says whether it got annoying.
 
-**Targets.** Each adult names the fish correctly in at least 9 of 10 blind plays. The kept voice averages at least 4 for clarity and 3.5 for naturalness and personality. Neither adult calls it annoying after ten replies. If neither engine is enjoyable, stop here and revisit voices.
+**Targets.** Each adult names the character correctly in at least 9 in 10 blind plays (11 of the 12). The kept voice averages at least 4 for clarity and 3.5 for naturalness and personality. Neither adult calls it annoying after ten replies. If neither engine is enjoyable, stop here and revisit voices.
 
 ## 2. Recognition
 
@@ -57,7 +57,7 @@ Everything lives in one plain panel, **Parent → Talking fish lab**, behind the
 
 ## 3. Conversation
 
-1. **Converse with Benny** or **Converse with Pufferfish**. Pick who is speaking by hand. Hold **Talk**, speak, release. Typed input isolates microphone problems.
+1. Pick a character under **Who is talking to whom** (Benny, Pufferfish, Gus, Sheldon, Crab or Jellyfish). Pick who is speaking by hand. Hold **Talk**, speak, release. Typed input isolates microphone problems.
 2. Each turn shows what was heard, the reply, the voice used, and the time from releasing Talk to the first word, split into transcription, reply and voice.
 3. At least five exchanges per fish per adult. Ask both fish the same question. Try a follow-up, a correction, kitchen noise, and pressing Talk while the fish is still speaking (it cuts the fish off, so the mic never hears its own reply).
 4. **Memory test:** Jeremy tells Benny his pretend boat is called Pickle. Switch to Judy and ask Benny what her boat is called; he should say he doesn't know. Switch back to Jeremy and check Benny remembers. Repeat with Pufferfish. Memory is separate per person and per fish, lives only in the open lab session, and has a **Clear memory** button.
@@ -74,7 +74,7 @@ After the first trial Jeremy asked for the fish to respond to who is there inste
 - **Only enrolled adults.** The fish do nothing until the camera recognises an enrolled adult. Faces that are not enrolled never start anything; they only count as company.
 - **Greeting.** An enrolled adult who faces the tank for about three seconds gets a hello from Benny by name, once per visit and not again for ten minutes. It can be switched off.
 - **Listening.** While that adult is in view the microphone is open and the tablet finds sentences by itself. A sentence is sent for a reply only if the adult faced the tablet as it began; otherwise it is dropped on the tablet and nothing is sent. The tolerance (28° by default) is a slider.
-- **Which fish.** The fish that is named answers ("Pufferfish, …"); otherwise the one last chosen.
+- **Which character.** One that is named answers ("Pufferfish, …"). Otherwise they take turns, going round the tank from whoever spoke last (see "Six characters").
 - **Company.** With other people in view the fish still answer, but do not presume who spoke: no name, no personal memory used or added. A short thread of the group's own talk is kept, apart from anyone's memory, so a follow-up makes sense.
 - **Leaving.** About 2.5 seconds after the adult is out of view the microphone closes.
 - **Turn-taking.** The microphone hears nothing while a fish is speaking, so the fish never answer themselves. There is no talking over the fish in this mode.
@@ -86,6 +86,43 @@ After the first trial Jeremy asked for the fish to respond to who is there inste
 **Decisions (Jeremy, 2026-12-28).** Run it in the lab for now, not in the tank. Respond while the adult faces the tablet, with no wake word. In company, keep answering with nothing personal.
 
 **Not built.** Running in the tank itself: the tank has no PIN, so the cloud routes would need a different way to trust the tablet. Talking over the fish. Quiet hours.
+
+## Six characters (added 2026-12-28)
+
+Once the OpenAI voices sounded right for Benny and Pufferfish, Jeremy asked for more. He picked four tank residents, so there are six talking characters. The code still calls them "fish".
+
+| Character | In the tank | Manner | OpenAI voice | Cloudflare voice |
+| --- | --- | --- | --- | --- |
+| Benny | the little fish | eager, easily distracted | coral | helena |
+| Pufferfish | the pufferfish | dry, unimpressed | ash | draco |
+| Gus | the turtle, always partway across | ancient, slow, calm, a little wry | cedar | zeus |
+| Sheldon | the snail who washes the glass | sleepy, soft-spoken | sage | odysseus |
+| Crab | the crab | bossy foreman with a soft heart | verse | apollo |
+| Jellyfish | the happy jellyfish | dreamy, blissful | shimmer | pandora |
+
+- **Where a character lives in the code.** Its manner, sample lines and in-character refusal are in `fishCharacters` in `worker/src/fishTalk.ts`; its name, audition lines, voice direction and starting voices are in `frontend/src/components/fishtalk/fishVoices.ts`. The two lists of ids must match. Everything else (the Voices panels, the blind round, ratings, the memory test, the scorecard) reads the list, so adding a seventh is those two files and the name it is heard by in `handsFree.ts`.
+- **Each one knows who else is in the tank**, and is told it may mention the others but speaks only for itself.
+- **Hands-free, they take turns** (Jeremy's choice over "the selected one" and "always Benny"). A character that is named answers. With no name, the next one round the tank answers, counting from whoever spoke last; Benny's hello counts, so the first unnamed sentence after it goes to Pufferfish. By hand, with the Talk button or the typed box, the character chosen on the tab always answers.
+- **One thread per person for the whole tank, hands-free only.** A follow-up ("why?") is often answered by a different character from the one before, so in hands-free the characters share one short thread per person (six exchanges), each reply marked with who gave it. The Worker hands a tank-mate's line to the answering character in brackets on the person's side, "(Benny answered: …)", never as that character's own words, so it follows the conversation without taking on the other one's manner. It is still one person's thread: what Jeremy said is never in what Judy sends. By hand, memory is separate per person and per character as before, which is what the memory test checks.
+- **The catch with taking turns.** A follow-up aimed at whoever just spoke ("why do you say that?") goes to the next character, who answers for itself. Saying the name keeps it with the same one.
+- **Slow characters are kept short.** Gus, Sheldon and Jellyfish speak slowly by design, and a slow voice costs more per word (the price follows the seconds of sound). Gus and Sheldon are told one short sentence is usually enough, and the first directions for Sheldon and Jellyfish were eased after they took over eight seconds on a twelve-word line.
+- **A device that already uses the OpenAI voices puts the newcomers on them too.** A character with no saved settings starts on whatever engine Benny was left on.
+- **The memory test** now needs two characters to pass, any two, with no mix-up on any: keeping people apart is the same code for every character.
+
+Measured on 2026-12-28, each OpenAI voice reading the same twelve-word line with its starting direction (one or two takes each, and the pitch tracker is rough on breathy voices):
+
+| Character | Typical pitch | Pitch range | Pace | Length |
+| --- | --- | --- | --- | --- |
+| Benny | 300 Hz | 9 semitones | 4.5 syllables a second | 3.7 s |
+| Pufferfish | 95 Hz | 2 semitones | 3.4 | 4.8 s |
+| Gus | 140 Hz | 4 semitones | 2.2 | 7.3 s |
+| Sheldon | 150 to 220 Hz | 1 to 4 semitones | 2.8 | 6.4 s |
+| Crab | 234 Hz | 7 semitones | 4.8 | 3.5 s |
+| Jellyfish | 155 Hz | 11 semitones | 2.8 | 5.7 s |
+
+They separate on pace and liveliness more than on pitch: two quick ones (Benny bouncy, Crab clipped), a flat low one, and three slow ones that differ in how much the voice moves. **Nobody has heard the four new voices yet**, and Pufferfish measures low and flat for a direction that asks for "high but nasal"; Jeremy accepted how Benny and Pufferfish sound, so they are left alone.
+
+A hands-free style run with real replies (one person, one thread, six sentences, one of them naming Sheldon) went round Pufferfish, Gus, Sheldon, Crab, Jellyfish, Benny, each in its own manner and each following the thread. Turn-taking itself has not been run with a camera and microphone: the rule and the shared thread are unit-tested, and a typed turn with Gus was run in the browser (first word after 0.9 s).
 
 ## OpenAI as a second cloud (added 2026-12-28)
 
