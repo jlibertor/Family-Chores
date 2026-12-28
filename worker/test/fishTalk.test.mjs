@@ -8,6 +8,7 @@ import {
   readNovaTranscript,
   FISH_TALK_PREFIX,
   auraVoices,
+  FISH_IDS,
   buildFishSystemPrompt,
   cleanSpeakerName,
   defaultFishVoices,
@@ -18,6 +19,7 @@ import {
   replyRequestOptions,
   resetFishTalkUsage,
   tidyReply,
+  hasOverheardTurns,
   toClaudeMessages,
 } from '../src/fishTalk.ts'
 
@@ -110,9 +112,10 @@ test('every Aura voice id is unique and the defaults are real voices', () => {
   const ids = auraVoices.map((voice) => voice.id)
   assert.equal(new Set(ids).size, ids.length)
   assert.equal(ids.length, 40)
-  assert.ok(ids.includes(defaultFishVoices.benny))
-  assert.ok(ids.includes(defaultFishVoices.pufferfish))
-  assert.notEqual(defaultFishVoices.benny, defaultFishVoices.pufferfish)
+  assert.deepEqual(Object.keys(defaultFishVoices), [...FISH_IDS])
+  for (const fish of FISH_IDS) assert.ok(ids.includes(defaultFishVoices[fish]), fish)
+  // Every character starts on a voice of its own.
+  assert.equal(new Set(Object.values(defaultFishVoices)).size, FISH_IDS.length)
 })
 
 // ------------------------------------------------------------------ gating
@@ -862,4 +865,102 @@ test('silence, and answers in an unexpected shape, read as no words', async () =
 test('the fish are told the one name they may use, and to use none for a stranger', () => {
   assert.match(buildFishSystemPrompt('pufferfish', { speaker: 'Dad' }), /Dad is the only name you have for them: never call them anything else/)
   assert.match(buildFishSystemPrompt('benny', { speaker: null }), /don't call them by any name/)
+})
+
+// ------------------------------------------------------------ six characters
+
+test('there are six characters, each with its own manner and its own kind of body', () => {
+  assert.deepEqual([...FISH_IDS], ['benny', 'pufferfish', 'gus', 'sheldon', 'crab', 'jellyfish'])
+  const prompts = FISH_IDS.map((fish) => buildFishSystemPrompt(fish, { speaker: 'Dad' }))
+  assert.equal(new Set(prompts).size, FISH_IDS.length)
+
+  assert.match(buildFishSystemPrompt('gus'), /You are Gus, a very old turtle/)
+  assert.match(buildFishSystemPrompt('gus'), /You are a turtle in a tank\..*couldn't/s)
+  assert.match(buildFishSystemPrompt('sheldon'), /You are Sheldon, a snail/)
+  assert.match(buildFishSystemPrompt('sheldon'), /wash the glass/)
+  assert.match(buildFishSystemPrompt('crab'), /You are Crab, a crab/)
+  assert.match(buildFishSystemPrompt('crab'), /things a crab in a tank couldn't/)
+  assert.match(buildFishSystemPrompt('jellyfish'), /You are Jellyfish, a jellyfish/)
+  // The two fish keep the wording they had.
+  assert.match(buildFishSystemPrompt('benny'), /You are a fish in a tank\./)
+  assert.match(buildFishSystemPrompt('pufferfish'), /things a fish in a tank couldn't/)
+})
+
+test('each character knows who else lives in the tank, and not to speak for them', () => {
+  const gus = buildFishSystemPrompt('gus')
+  const mates = gus.split('\n').find((line) => line.startsWith('You share the tank with'))
+  for (const name of ['Benny', 'Pufferfish', 'Sheldon', 'Crab', 'Jellyfish']) assert.ok(mates.includes(`${name}, `), name)
+  assert.ok(!mates.includes('Gus'))
+  assert.match(mates, /you speak only for yourself/)
+  assert.match(buildFishSystemPrompt('benny'), /You share the tank with Pufferfish, a dry, unflappable pufferfish; Gus,/)
+})
+
+test('an unknown character is turned away before anything is spent', async () => {
+  for (const fish of ['shark', 'Benny', '', null, 7]) {
+    const response = await call(post('reply', { fish, text: 'Hello' }), enabled)
+    assert.equal(response.status, 400, String(fish))
+    assert.equal((await response.json()).error, 'Unknown fish.')
+  }
+})
+
+test("what a tank-mate said comes back in brackets on the person's side, never as this character's own words", () => {
+  const history = [
+    { role: 'user', text: 'What is your favourite food?' },
+    { role: 'fish', by: 'benny', text: 'Flakes! Oh, I love flakes!' },
+    { role: 'user', text: 'Why?' },
+    { role: 'fish', by: 'gus', text: 'They arrive on time. Unlike me.' },
+    { role: 'user', text: 'Fair enough.' },
+    { role: 'fish', by: 'pufferfish', text: 'Riveting.' },
+  ]
+  // Gus is asked next: his own line stays his, the others' are bracketed and joined to the person's side.
+  assert.deepEqual(toClaudeMessages(history, 'And you, Gus?', 'gus'), [
+    { role: 'user', content: 'What is your favourite food?\n(Benny answered: Flakes! Oh, I love flakes!)\nWhy?' },
+    { role: 'assistant', content: 'They arrive on time. Unlike me.' },
+    { role: 'user', content: 'Fair enough.\n(Pufferfish answered: Riveting.)\nAnd you, Gus?' },
+  ])
+  assert.equal(hasOverheardTurns(history, 'gus'), true)
+
+  // A character that has not spoken yet hears all of it, as one opening message.
+  const crab = toClaudeMessages(history, 'Crab?', 'crab')
+  assert.equal(crab.length, 1)
+  assert.equal(crab[0].role, 'user')
+  assert.match(crab[0].content, /\(Benny answered: .*\(Gus answered: .*\(Pufferfish answered: Riveting\.\)\nCrab\?$/s)
+
+  // Turns with no name on them, or a made-up one, are this character's own, as before.
+  const plain = [
+    { role: 'user', text: 'Hello' },
+    { role: 'fish', text: 'Hi.' },
+    { role: 'user', text: 'Again' },
+    { role: 'fish', by: 'shark', text: 'Hi again.' },
+  ]
+  assert.deepEqual(toClaudeMessages(plain, 'Bye', 'benny'), [
+    { role: 'user', content: 'Hello' },
+    { role: 'assistant', content: 'Hi.' },
+    { role: 'user', content: 'Again' },
+    { role: 'assistant', content: 'Hi again.' },
+    { role: 'user', content: 'Bye' },
+  ])
+  assert.equal(hasOverheardTurns(plain, 'benny'), false)
+  assert.equal(hasOverheardTurns(undefined, 'benny'), false)
+  // Its own named line is not "overheard".
+  assert.equal(hasOverheardTurns([{ role: 'fish', by: 'benny', text: 'Hi' }], 'benny'), false)
+})
+
+test('the bracket rule is only in the instructions when there is something overheard', async () => {
+  assert.ok(!buildFishSystemPrompt('benny', { speaker: 'Dad' }).includes('in brackets'))
+  assert.match(buildFishSystemPrompt('benny', { speaker: 'Dad', overheard: true }), /A line in brackets.*tank-mate said.*don't repeat it/s)
+
+  const seen = []
+  const ai = { run: async (model, input) => (seen.push(input), { response: 'Mm. Hello.' }) }
+  const ask = (history) =>
+    call(post('reply', { fish: 'sheldon', speaker: 'Dad', text: 'Sheldon, are you awake?', history, provider: 'workers-ai' }), { ...enabled, AI: ai })
+
+  await ask([{ role: 'user', text: 'Hi' }, { role: 'fish', by: 'crab', text: 'Right. Who is in charge? Me.' }])
+  await ask([{ role: 'user', text: 'Hi' }, { role: 'fish', by: 'sheldon', text: 'Mm?' }])
+  assert.equal(seen.length, 2)
+  const system = (input) => input.messages.find((message) => message.role === 'system').content
+  assert.match(system(seen[0]), /You are Sheldon/)
+  assert.match(system(seen[0]), /A line in brackets/)
+  assert.ok(seen[0].messages.some((message) => message.role === 'user' && message.content.includes('(Crab answered: Right.')))
+  assert.ok(!system(seen[1]).includes('in brackets'))
 })

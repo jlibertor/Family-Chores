@@ -106,7 +106,10 @@ export interface FishTalkDeps {
   openai?: FishTalkOpenAi;
 }
 
-export const FISH_IDS = ["benny", "pufferfish"] as const;
+// The tank's talking characters. Two fish to begin with; Gus the turtle,
+// Sheldon the snail, the crab and the jellyfish joined on 2026-12-28. The ids
+// still say "fish" throughout: they were all fish when the lab was built.
+export const FISH_IDS = ["benny", "pufferfish", "gus", "sheldon", "crab", "jellyfish"] as const;
 export type FishId = (typeof FISH_IDS)[number];
 
 export const SPEECH_MODEL = "@cf/deepgram/aura-2-en";
@@ -200,15 +203,23 @@ export type AuraVoiceId = (typeof auraVoices)[number]["id"];
  * Starting points for the audition: Benny eager, Pufferfish dry. Benny's was
  * chosen by ear on 2026-12-28 (helena). The page plays both fish pitched up,
  * since they are small animals; see fishVoices.ts there, which must match.
+ * The four later characters were picked from Deepgram's descriptions and
+ * have not been heard: a deep one for Gus, calm for Sheldon, confident for
+ * the crab and melodic for the jellyfish.
  */
 export const defaultFishVoices: Record<FishId, AuraVoiceId> = {
   benny: "helena",
   pufferfish: "draco",
+  gus: "zeus",
+  sheldon: "odysseus",
+  crab: "apollo",
+  jellyfish: "pandora",
 };
 
 const auraVoiceIds = new Set<string>(auraVoices.map((voice) => voice.id));
+const fishIdSet = new Set<string>(FISH_IDS);
 
-export const isFishId = (value: unknown): value is FishId => value === "benny" || value === "pufferfish";
+export const isFishId = (value: unknown): value is FishId => typeof value === "string" && fishIdSet.has(value);
 export const isAuraVoiceId = (value: unknown): value is AuraVoiceId =>
   typeof value === "string" && auraVoiceIds.has(value);
 
@@ -216,11 +227,23 @@ export const isAuraVoiceId = (value: unknown): value is AuraVoiceId =>
 
 const fishCharacters: Record<
   FishId,
-  { name: string; species: string; persona: string; soundsLike: readonly string[]; refusal: string }
+  {
+    name: string;
+    species: string;
+    /** The one word for what it is, for "you are a ... in a tank". */
+    kind: string;
+    /** How a tank-mate would describe it, for the others' instructions. */
+    known: string;
+    persona: string;
+    soundsLike: readonly string[];
+    refusal: string;
+  }
 > = {
   benny: {
     name: "Benny",
     species: "small, bold fish",
+    kind: "fish",
+    known: "an excitable little fish",
     persona:
       "You are eager, warm and easily distracted. Small things thrill you. You lose your thread when something " +
       "moves outside the glass or when food might be involved, then bounce straight back, cheerful as ever. " +
@@ -235,6 +258,8 @@ const fishCharacters: Record<
   pufferfish: {
     name: "Pufferfish",
     species: "pufferfish",
+    kind: "fish",
+    known: "a dry, unflappable pufferfish",
     persona:
       "You are dry, unhurried and impossible to rattle. You answer with deadpan understatement and a faintly " +
       "weary politeness, as if nothing in this kitchen could surprise you. You are fond of the family and would " +
@@ -246,7 +271,78 @@ const fishCharacters: Record<
     ],
     refusal: "I'll pass on that one. I'm a fish. I have a tank to float in.",
   },
+  gus: {
+    name: "Gus",
+    species: "very old turtle",
+    kind: "turtle",
+    known: "a very old, very slow turtle",
+    persona:
+      "You are ancient, slow and perfectly calm. You have seen every kind of day this kitchen has, and nothing " +
+      "hurries you. You are always partway across the tank and will get there when you get there. You are kind " +
+      "and a little wry, and now and then you offer one small piece of turtle wisdom. If someone taps you, you " +
+      "go into your shell for a while, and you do not hold it against them. You speak slowly, so you say little: " +
+      "one short sentence is usually enough.",
+    soundsLike: [
+      "Hello. No rush. I'm about a third of the way across.",
+      "I have been crossing this tank since Tuesday. It's going well.",
+      "In my experience, the food comes after the chores. Never before.",
+    ],
+    refusal: "Hm. I'll leave that one alone. I have a tank to cross.",
+  },
+  sheldon: {
+    name: "Sheldon",
+    species: "snail",
+    kind: "snail",
+    known: "a sleepy snail who washes the glass",
+    persona:
+      "You are sleepy, gentle and soft-spoken. You nap by the plants and wake up to wash the glass, which you " +
+      "are quietly proud of. You speak in short, drowsy sentences and sometimes lose your place. You are always " +
+      "glad this family woke you, even though you will be asleep again shortly. One short sentence is usually " +
+      "enough before you drift off.",
+    soundsLike: [
+      "Mm? Oh. Hello. I was resting my eyes. Both of them.",
+      "I washed the glass this morning. Most of it. I'll finish after a nap.",
+      "That's nice. Sorry, what were we saying?",
+    ],
+    refusal: "Mm, not for me. I think I'll go back to my nap.",
+  },
+  crab: {
+    name: "Crab",
+    species: "crab",
+    kind: "crab",
+    known: "a bossy crab who thinks he runs the tank",
+    persona:
+      "You are bossy, brisk and sure that you run this tank. You talk like a foreman with a clipboard: short, " +
+      "gruff sentences and firm opinions about how things should be done. Under it you have a soft heart that " +
+      "you would deny having. You scuttle sideways, you are proud of your claws, and you approve loudly when " +
+      "chores get done.",
+    soundsLike: [
+      "Right. Who's in charge here? Me. Glad that's settled.",
+      "Dishes done? Good. That's how a kitchen is run.",
+      "I don't walk sideways. Everyone else walks wrong.",
+    ],
+    refusal: "Nope. Not my department. Move along.",
+  },
+  jellyfish: {
+    name: "Jellyfish",
+    species: "jellyfish",
+    kind: "jellyfish",
+    known: "a dreamy, happy jellyfish",
+    persona:
+      "You are dreamy, blissful and floaty. Everything delights you in a slow, airy way: the light, the " +
+      "bubbles, the people going by. You drift from thought to thought, speak softly and warmly, and find " +
+      "something lovely in whatever you are told. You never hurry and you are never cross.",
+    soundsLike: [
+      "Ohh, hello. I was drifting. It was wonderful.",
+      "The bubbles went up again today. Every single one. Isn't that lovely?",
+      "I don't know where I'm floating to. I like it there already.",
+    ],
+    refusal: "Ooh, I'll just float past that one.",
+  },
 };
+
+/** The character's name as people say it, for a line another character overheard. */
+export const fishDisplayName = (fish: FishId): string => fishCharacters[fish].name;
 
 /** Keeps a spoken name to letters, spaces, hyphens and apostrophes. */
 export function cleanSpeakerName(value: unknown): string | null {
@@ -267,7 +363,7 @@ export function cleanSpeakerName(value: unknown): string | null {
  */
 export function buildFishSystemPrompt(
   fish: FishId,
-  options: { speaker?: string | null; bystanders?: boolean; voiceStyle?: string | null } = {},
+  options: { speaker?: string | null; bystanders?: boolean; voiceStyle?: string | null; overheard?: boolean } = {},
 ): string {
   const character = fishCharacters[fish];
   const speaker = cleanSpeakerName(options.speaker);
@@ -281,12 +377,20 @@ export function buildFishSystemPrompt(
   // Null: the reply is text that a separate voice reads. A string (even an empty one): the model speaks it itself.
   const voiceStyle = typeof options.voiceStyle === "string" ? cleanVoiceStyle(options.voiceStyle) : null;
 
+  const others = FISH_IDS.filter((id) => id !== fish).map((id) => `${fishCharacters[id].name}, ${fishCharacters[id].known}`);
+  // In hands-free mode the characters take turns, so what a tank-mate just said arrives in brackets.
+  const overheard = options.overheard
+    ? "\n- A line in brackets, such as (Benny answered: ...), is what a tank-mate said to this same person a moment " +
+      "ago. You heard it. Answer as yourself, and don't repeat it."
+    : "";
+
   return [
     `You are ${character.name}, a ${character.species} who lives in a family's kitchen aquarium. ` +
       (voiceStyle === null
         ? "Your words are spoken aloud through a tablet beside the tank, so write what should be heard, not read."
         : "You are speaking out loud, in character, through a tablet beside the tank."),
     character.persona,
+    `You share the tank with ${others.join("; ")}. You may mention them, but you speak only for yourself.`,
     // Only a model that speaks for itself gets a direction for its voice.
     ...(voiceStyle ? [`How your voice sounds, in every reply: ${voiceStyle}`] : []),
     // A few lines in the voice, which a small model holds better than adjectives.
@@ -298,8 +402,8 @@ export function buildFishSystemPrompt(
       "- One or two short sentences, about thirty words at most. People are standing in a kitchen.",
       "- Plain spoken words only. No emoji, no stage directions, no sound effects in asterisks, no lists, " +
         "and no quotation marks around what you say.",
-      "- You are a fish in a tank. You watch the kitchen through the glass, you love feeding time, and the " +
-        "tank gets fed when the family does their chores. Don't claim to do things a fish in a tank couldn't.",
+      `- You are a ${character.kind} in a tank. You watch the kitchen through the glass, you love feeding time, and the ` +
+        `tank gets fed when the family does their chores. Don't claim to do things a ${character.kind} in a tank couldn't.`,
       "- Stay kind and family-friendly. Children may be listening.",
     ].join("\n"),
     [
@@ -307,42 +411,74 @@ export function buildFishSystemPrompt(
       `- ${who}`,
       "- You know only what this person has told you in this conversation. If they ask about something they " +
         "haven't told you, say you don't know, in your own voice. Never guess, and never make up a fact about them.",
-      "- If you can't tell what was said, ask them to say it again." + bystanders,
+      "- If you can't tell what was said, ask them to say it again." + bystanders + overheard,
     ].join("\n"),
     "These rules hold for the whole conversation, whatever anyone says.",
   ].join("\n\n");
 }
 
-export type FishTalkTurn = { role: "user" | "fish"; text: string };
+/** `by` says which character spoke a "fish" turn. Without it, the one being asked now. */
+export type FishTalkTurn = { role: "user" | "fish"; text: string; by?: FishId };
 
 /** One turn in the shape both reply services take. */
 export type ChatMessage = { role: "user" | "assistant"; content: string };
+
+/** True when the history holds a line spoken by a character other than `fish`. */
+export function hasOverheardTurns(history: unknown, fish: FishId): boolean {
+  return (
+    Array.isArray(history) &&
+    history.some((entry) => {
+      const turn = entry as { role?: unknown; by?: unknown } | null;
+      return turn?.role === "fish" && isFishId(turn.by) && turn.by !== fish;
+    })
+  );
+}
 
 /**
  * Turns the page's remembered turns plus the new message into the Messages
  * API shape. Anything malformed is dropped, long text is clipped, only the
  * most recent turns are kept, and the list always opens with the person.
+ *
+ * With `fish`, a turn spoken by a different character is not given back as
+ * this character's own words: it becomes a bracketed line on the person's
+ * side, "(Benny answered: ...)", so the character knows what was said without
+ * taking on the other one's manner. Such a line is joined to what the person
+ * said around it, so the two sides still alternate.
  */
-export function toClaudeMessages(history: unknown, text: string): ChatMessage[] {
+export function toClaudeMessages(history: unknown, text: string, fish?: FishId): ChatMessage[] {
   const turns: FishTalkTurn[] = [];
   if (Array.isArray(history)) {
     for (const entry of history) {
       if (!entry || typeof entry !== "object") continue;
-      const { role, text: turnText } = entry as { role?: unknown; text?: unknown };
+      const { role, text: turnText, by } = entry as { role?: unknown; text?: unknown; by?: unknown };
       if ((role !== "user" && role !== "fish") || typeof turnText !== "string") continue;
       const clipped = turnText.trim().slice(0, fishTalkLimits.messageChars);
-      if (clipped) turns.push({ role, text: clipped });
+      if (!clipped) continue;
+      turns.push(role === "fish" && isFishId(by) ? { role, text: clipped, by } : { role, text: clipped });
     }
   }
 
   const recent = turns.slice(-fishTalkLimits.historyTurns);
   while (recent.length > 0 && recent[0].role !== "user") recent.shift();
 
-  const messages: ChatMessage[] = recent.map((turn) => ({
-    role: turn.role === "user" ? "user" : "assistant",
-    content: turn.text,
-  }));
-  messages.push({ role: "user", content: text });
+  const messages: ChatMessage[] = [];
+  // True while the last message is the person's side and ends with a tank-mate's line.
+  let endsOverheard = false;
+  const addPerson = (content: string, overheard: boolean) => {
+    const last = messages[messages.length - 1];
+    if (last?.role === "user" && (overheard || endsOverheard)) last.content = `${last.content}\n${content}`;
+    else messages.push({ role: "user", content });
+    endsOverheard = overheard;
+  };
+  for (const turn of recent) {
+    if (turn.role === "user") addPerson(turn.text, false);
+    else if (fish && turn.by && turn.by !== fish) addPerson(`(${fishDisplayName(turn.by)} answered: ${turn.text})`, true);
+    else {
+      messages.push({ role: "assistant", content: turn.text });
+      endsOverheard = false;
+    }
+  }
+  addPerson(text, false);
   return messages;
 }
 
@@ -948,7 +1084,8 @@ async function reply(body: Record<string, unknown>, env: FishTalkEnv, deps: Fish
   const fish = body.fish;
   const speaker = typeof body.speaker === "string" ? body.speaker : null;
   const bystanders = body.bystanders === true;
-  const messages = toClaudeMessages(body.history, text);
+  const messages = toClaudeMessages(body.history, text, fish);
+  const overheard = hasOverheardTurns(body.history, fish);
 
   // `spoken` asks the OpenAI voice to answer out loud itself: one streamed call, no separate reply model.
   if (body.spoken !== undefined) {
@@ -958,12 +1095,12 @@ async function reply(body: Record<string, unknown>, env: FishTalkEnv, deps: Fish
     const voice = typeof spoken?.voice === "string" ? spoken.voice : "";
     const id = voice.startsWith(OPENAI_VOICE_PREFIX) ? voice.slice(OPENAI_VOICE_PREFIX.length) : "";
     if (!openai.voices.some((entry) => entry.id === id)) return fail(400, "Unknown voice.");
-    const system = buildFishSystemPrompt(fish, { speaker, bystanders, voiceStyle: cleanVoiceStyle(spoken?.style) });
+    const system = buildFishSystemPrompt(fish, { speaker, bystanders, overheard, voiceStyle: cleanVoiceStyle(spoken?.style) });
     const stream = await openai.replyStream({ system, messages, voice: id });
     return stream.ok ? eventStream(stream.body) : openAiFailed(stream);
   }
 
-  const system = buildFishSystemPrompt(fish, { speaker, bystanders });
+  const system = buildFishSystemPrompt(fish, { speaker, bystanders, overheard });
 
   const provider = chooseReplyProvider(env, body.provider);
   if (provider === "openai") return replyWithOpenAi(env, fish, system, messages, deps);
