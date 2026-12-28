@@ -2,6 +2,7 @@
 // let go as soon as Talk is released, so the tablet never listens between
 // turns. What comes out is 16 kHz mono samples ready to be made into a WAV.
 
+import { classifyMediaError, describeHost, unblockAdvice } from './deviceInfo.ts'
 import { downmixToMono, resample, rmsLevel, speechSampleRate } from './wav.ts'
 
 export type RecordingResult = {
@@ -23,14 +24,29 @@ export function microphoneSupported(): boolean {
   return Boolean(navigator.mediaDevices?.getUserMedia) && typeof MediaRecorder !== 'undefined'
 }
 
-/** A plain sentence for the usual ways asking for a device fails. */
+/** How to unblock a device in whatever is showing this page. */
+export function unblockAdviceHere(device: 'microphone' | 'camera'): string {
+  return unblockAdvice(
+    device,
+    describeHost({
+      userAgent: navigator.userAgent,
+      hasFullyBridge: Boolean((window as unknown as { fully?: unknown }).fully),
+      standalone: false,
+    }),
+  )
+}
+
+/** A plain sentence for the usual ways asking for a device fails, with where to fix it. */
 export function describeMediaError(error: unknown, device: 'microphone' | 'camera'): string {
-  const name = error instanceof DOMException ? error.name : ''
-  if (name === 'NotAllowedError' || name === 'SecurityError') {
-    return `The ${device} is blocked. Allow it for this site (in Fully Kiosk: Web Content Settings), then try again.`
+  if (!navigator.mediaDevices?.getUserMedia) {
+    return window.isSecureContext
+      ? `This browser cannot use a ${device}.`
+      : `A ${device} only works on a secure page. Open the https address.`
   }
-  if (name === 'NotFoundError' || name === 'OverconstrainedError') return `No ${device} was found on this device.`
-  if (name === 'NotReadableError') return `The ${device} is in use by something else.`
+  const failure = classifyMediaError(error instanceof DOMException ? error.name : '')
+  if (failure === 'blocked') return `The ${device} is blocked for this page, so the browser refused without asking. ${unblockAdviceHere(device)}`
+  if (failure === 'missing') return `No ${device} was found on this device.`
+  if (failure === 'busy') return `The ${device} is in use by something else. Close other apps or tabs using it, then try again.`
   return `The ${device} could not be started${error instanceof Error && error.message ? `: ${error.message}` : '.'}`
 }
 

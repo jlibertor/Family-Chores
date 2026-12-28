@@ -5,7 +5,7 @@ import { useEffect, useState } from 'react'
 import { androidLightSensorType, describeLux } from './deviceInfo.ts'
 import { cloudVoiceRequest, describeVoice, fishNames } from './fishVoices.ts'
 import { errorText, isAbort, type LabShared } from './labShared'
-import { describeMediaError, microphoneSupported } from './micRecorder'
+import { describeMediaError, microphoneSupported, unblockAdviceHere } from './micRecorder'
 import {
   heardPassScore,
   heardScore,
@@ -102,7 +102,11 @@ export function DeviceSection({ lab }: { lab: LabShared }) {
   const [microphone, setMicrophone] = useState<Permission>('unknown')
   const [voiceCount, setVoiceCount] = useState<number | null>(null)
   const [gpu] = useState(graphicsChip)
-  const [notice, setNotice] = useState('')
+  // What the last press of each Try button found, so a press always shows something.
+  const [tries, setTries] = useState<Record<'camera' | 'microphone', { ok: boolean | null; text: string } | null>>({
+    camera: null,
+    microphone: null,
+  })
   const [steps, setSteps] = useState<SelfTestStep[]>(selfTestSteps)
   const light = useLightSensor()
   const speech = tabletSpeech()
@@ -128,17 +132,31 @@ export function DeviceSection({ lab }: { lab: LabShared }) {
   }, [])
 
   const ask = async (device: 'camera' | 'microphone') => {
-    setNotice('')
+    const setState = device === 'camera' ? setCamera : setMicrophone
+    const note = (ok: boolean | null, text: string) => setTries((current) => ({ ...current, [device]: { ok, text } }))
+    // The time is shown so a second press that finds the same thing still visibly did something.
+    const clock = () => new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' })
+    note(null, 'Asking the browser…')
     try {
       const stream = await navigator.mediaDevices.getUserMedia(device === 'camera' ? { video: true } : { audio: true })
+      const label = stream.getTracks()[0]?.label
       stream.getTracks().forEach((track) => track.stop())
-      if (device === 'camera') setCamera('granted')
-      else setMicrophone('granted')
+      setState('granted')
+      note(true, `Working, tried at ${clock()}${label ? `: ${label}` : ''}.`)
     } catch (error) {
-      if (device === 'camera') setCamera('denied')
-      else setMicrophone('denied')
-      setNotice(describeMediaError(error, device))
+      const blocked = error instanceof DOMException && (error.name === 'NotAllowedError' || error.name === 'SecurityError')
+      if (blocked) setState('denied')
+      note(false, `Tried at ${clock()}. ${describeMediaError(error, device)}`)
     }
+  }
+
+  /** The line under a Try button: the last result, or how to unblock a device the browser already reports as blocked. */
+  const tryLine = (device: 'camera' | 'microphone', state: Permission) => {
+    const tried = tries[device]
+    if (tried) {
+      return tried.ok === false ? <p className="ft-error">{tried.text}</p> : <small aria-live="polite">{tried.text}</small>
+    }
+    return state === 'denied' ? <p className="ft-error">Blocked for this page. {unblockAdviceHere(device)}</p> : null
   }
 
   const [controller, setController] = useState<AbortController | null>(null)
@@ -271,6 +289,7 @@ export function DeviceSection({ lab }: { lab: LabShared }) {
             <button type="button" className="ft-small" onClick={() => void ask('camera')}>
               Try the camera
             </button>
+            {tryLine('camera', camera)}
           </dd>
           <dt>Microphone</dt>
           <dd>
@@ -278,6 +297,7 @@ export function DeviceSection({ lab }: { lab: LabShared }) {
             <button type="button" className="ft-small" onClick={() => void ask('microphone')} disabled={!microphoneSupported()}>
               Try the microphone
             </button>
+            {microphoneSupported() && tryLine('microphone', microphone)}
           </dd>
           <dt>Speaker</dt>
           <dd>
@@ -301,7 +321,6 @@ export function DeviceSection({ lab }: { lab: LabShared }) {
           </dd>
         </dl>
         {lab.host.advice && <p className="ft-note">{lab.host.advice}</p>}
-        {notice && <p className="ft-error">{notice}</p>}
       </section>
 
       <section className="panel">

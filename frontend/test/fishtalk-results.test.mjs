@@ -1,7 +1,14 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { androidLightSensorType, describeBrightness, describeHost, describeLux } from '../src/components/fishtalk/deviceInfo.ts'
+import {
+  androidLightSensorType,
+  classifyMediaError,
+  describeBrightness,
+  describeHost,
+  describeLux,
+  unblockAdvice,
+} from '../src/components/fishtalk/deviceInfo.ts'
 import { emptyBlindTally, recordBlindPlay } from '../src/components/fishtalk/fishVoices.ts'
 import {
   addUsage,
@@ -340,4 +347,53 @@ test('light readings are put into words', () => {
   assert.equal(androidLightSensorType, 5)
   assert.deepEqual([2, 40, 200, 900, 9000].map(describeLux), ['dark', 'dim', 'indoor light', 'bright indoors', 'daylight'])
   assert.deepEqual([10, 50, 120, 220].map(describeBrightness), ['very dark', 'dim', 'well lit', 'very bright'])
+})
+
+test('a refused camera or microphone is told apart from a missing or busy one', () => {
+  assert.equal(classifyMediaError('NotAllowedError'), 'blocked')
+  assert.equal(classifyMediaError('SecurityError'), 'blocked')
+  assert.equal(classifyMediaError('NotFoundError'), 'missing')
+  assert.equal(classifyMediaError('OverconstrainedError'), 'missing')
+  assert.equal(classifyMediaError('NotReadableError'), 'busy')
+  assert.equal(classifyMediaError('TypeError'), 'other')
+  assert.equal(classifyMediaError(''), 'other')
+})
+
+test('the way to unblock a device is worded for whatever is showing the page', () => {
+  const desktop = describeHost({
+    userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36',
+    hasFullyBridge: false,
+    standalone: false,
+  })
+  const onDesktop = unblockAdvice('camera', desktop)
+  assert.match(onDesktop, /Chrome or Edge/)
+  assert.match(onDesktop, /Site settings, set Camera to Allow/)
+  assert.match(onDesktop, /Privacy & security, Camera/)
+  // A browser inside another app can never be unblocked: say so, since the page cannot tell it apart.
+  assert.match(onDesktop, /built into another app.*never allows the camera/)
+  assert.match(unblockAdvice('microphone', desktop), /set Microphone to Allow/)
+
+  const fully = describeHost({
+    userAgent: 'Mozilla/5.0 (Linux; Android 14; SM-X210 Build/UP1A; wv) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36',
+    hasFullyBridge: true,
+    standalone: false,
+  })
+  assert.match(unblockAdvice('camera', fully), /In Fully Kiosk: Settings, Web Content Settings, turn on "Enable Webcam Access"/)
+  assert.match(unblockAdvice('microphone', fully), /"Enable Microphone Access".*Permissions, Microphone/)
+
+  const webView = describeHost({
+    userAgent: 'Mozilla/5.0 (Linux; Android 14; SM-X210 Build/UP1A; wv) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36',
+    hasFullyBridge: false,
+    standalone: false,
+  })
+  assert.match(unblockAdvice('camera', webView), /built into another app/)
+
+  const chromeOnAndroid = describeHost({
+    userAgent: 'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+    hasFullyBridge: false,
+    standalone: false,
+  })
+  const onTablet = unblockAdvice('microphone', chromeOnAndroid)
+  assert.match(onTablet, /Tap the icon at the left of the address bar, then Permissions, and allow the Microphone/)
+  assert.ok(!onTablet.includes('Windows'))
 })

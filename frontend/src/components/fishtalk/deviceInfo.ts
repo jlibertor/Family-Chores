@@ -59,6 +59,46 @@ export function describeHost(input: { userAgent: string; hasFullyBridge: boolean
   }
 }
 
+/** The ways asking for a camera or microphone fails, by the name on the browser's error. */
+export type MediaFailure = 'blocked' | 'missing' | 'busy' | 'other'
+
+export function classifyMediaError(name: string): MediaFailure {
+  if (name === 'NotAllowedError' || name === 'SecurityError') return 'blocked'
+  if (name === 'NotFoundError' || name === 'OverconstrainedError') return 'missing'
+  if (name === 'NotReadableError' || name === 'AbortError') return 'busy'
+  return 'other'
+}
+
+/**
+ * How to let a blocked camera or microphone through, for whatever is showing
+ * the page. A browser that has the device blocked answers at once without
+ * asking, so the page has to say where the switch is.
+ */
+export function unblockAdvice(device: 'camera' | 'microphone', host: Pick<HostDescription, 'host' | 'isWebView' | 'android'>): string {
+  const setting = device === 'camera' ? 'Enable Webcam Access' : 'Enable Microphone Access'
+  const name = device === 'camera' ? 'Camera' : 'Microphone'
+  if (host.host.startsWith('Fully Kiosk')) {
+    return (
+      `In Fully Kiosk: Settings, Web Content Settings, turn on "${setting}". Android must allow it too: ` +
+      `Android Settings, Apps, Fully Kiosk Browser, Permissions, ${name}. Then reload this page.`
+    )
+  }
+  if (host.isWebView) {
+    return `This is a browser built into another app. If that app has a ${device} setting, turn it on; otherwise open this page in Chrome.`
+  }
+  if (host.android !== null) {
+    return (
+      `Tap the icon at the left of the address bar, then Permissions, and allow the ${name}. If it is not listed there: ` +
+      `Android Settings, Apps, your browser, Permissions, ${name}. Then reload this page.`
+    )
+  }
+  return (
+    `In Chrome or Edge, click the icon at the left end of the address bar, open Site settings, set ${name} to Allow, and reload this page. ` +
+    `If the browser never asks, check Windows Settings, Privacy & security, ${name}. ` +
+    `A browser built into another app, such as a preview pane, never allows the ${device}: open this page in Chrome or Edge itself.`
+  )
+}
+
 /** Android's sensor type number for ambient light, for Fully Kiosk's sensor bridge. */
 export const androidLightSensorType = 5
 
