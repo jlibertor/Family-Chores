@@ -33,8 +33,10 @@ Built 2026-09-07 from Jeremy's first ElevenLabs batch (64 takes, 18 cues).
 | `fish-content-sigh` | 5 | 30% | 9 s after a feed; 5.2 s after the last shaker tap |
 | `fish-delight` | 4 | mood table | Happy tank vocal (70%); `small-creature-happy` the other 30% |
 | `small-creature-happy` | 4 | 40% | Happy alternate; 0.9 s after the disco pearl |
-| `hungry-complaint` | 4 | mood table | **Not played since 2026-12-28** (see "A hungry tank is quiet"). Was: hungry vocal (70%), grumble the other 30%; and the fish muttering at a harmless worm on the hook |
+| `hungry-complaint` | 4 | mood table | **Not played since 2026-12-28** (see "A hungry tank asks in words"). Was: hungry vocal (70%), grumble the other 30%; and the fish muttering at a harmless worm on the hook |
 | `tank-grumble` | 4 | mood table | **Not played since 2026-12-28.** Was: very hungry/starving vocal (65%), complaint the other 35% |
+| `voice-<character>-hungry` (six cues) | 4 each | 42% | A hungry tank: one character says a line, every 8 to 14 minutes |
+| `voice-<character>-urgent` (six cues) | 4 each | 42% | A very hungry tank (every 5 to 9 minutes) or a starving one (every 3 to 6) |
 | `hook-armed-dun` | 4 | 38% | A baited hook that can take a fish |
 | `fish-caught-oops` | 4 | 45% | The hook lifts a fish out |
 | `pearl-shimmer` | 4 | 42% | Tank surprise: disco pearl |
@@ -53,21 +55,75 @@ Built 2026-09-07 from Jeremy's first ElevenLabs batch (64 takes, 18 cues).
 "Mood table" volumes come from `tankMood.ts` (`vocalVolume`: delight 0.34, complaint 0.23,
 moan 0.31, starving 0.42) — meaningful now that the clips are level-matched.
 
-### A hungry tank is quiet (2026-12-28)
+### A hungry tank asks in words (2026-12-28)
 
 A hungry tank used to complain every two to three minutes, a very hungry one every 45 to
 90 seconds and a starving one every 20 to 45 seconds. On a screen that stays open all day
 that was a lot of crying, and Jeremy asked for it to stop. `hungryTankCries` in
-`tankMood.ts` is now `false`, which silences both hungry cues in the mood loop and the
-mutter at a harmless worm. A happy tank still cheers, and nothing visual changed: hungry
-fish are still sluggish, the water still darkens, and very hungry and starving fish still
-show tears.
+`tankMood.ts` is `false`, which silences both hungry cues in the mood loop and the mutter
+at a harmless worm.
 
-The clips, the cue entries and the per-mood timing in the mood table are all kept. The
-plan is for the tank's characters to say a line in their own voices at these moments
-(the talking fish lab's voices), and `moodVocalCue` in `tankMood.ts` is where that line
-will be chosen. Both cues still play from the sound board. To hear the old behaviour, set
-`hungryTankCries` to `true`.
+In its place, one of the tank's six talking characters (Benny, Pufferfish, Gus, Sheldon,
+Crab, Jellyfish: the talking fish lab's cast) says a short line in its own voice.
+
+- **The words** are in `frontend/src/components/aquarium/hungryLines.ts`: four mild lines
+  and four urgent ones for each character, 48 in all. They nudge towards chores and are
+  meant to be funny, not to make a child feel bad; a test keeps scolding words out.
+- **How often.** Hungry: every 8 to 14 minutes. Very hungry: every 5 to 9. Starving: every
+  3 to 6. That is four or more times rarer than the crying was. The first line after the
+  tank turns hungry, or the page opens on a hungry tank, comes a little sooner, never at
+  once.
+- **Who.** They take turns round the tank, starting with a random one, and only a
+  character that is in the tank speaks: Benny, Pufferfish, the crab and the jellyfish
+  when that creature is there, Gus while he is crossing or has arrived, Sheldon always.
+- **Never at night.** Once the tank is drowsy or asleep (`nightMode.ts`), nobody speaks.
+- **A caption** shows who is speaking and the words for six seconds, in the tank's usual
+  notice, unless another notice is already up. A tank event that starts while it is
+  showing (a submarine, say) takes the notice over.
+- **Recorded, not live.** The tank has no parent PIN, so it cannot ask a cloud voice for
+  anything. The clips are made once and played like any other tank sound, as cues
+  `voice-<character>-hungry` and `voice-<character>-urgent`, where take N is line N.
+- **Fetched when played.** These twelve cues are marked `lazy`: the 48 clips (5.4 MB) are
+  left out of the first-touch warm-up and each is fetched when it is due, through one
+  shared player that the first touch starts with a moment of silence.
+
+Nothing visual changed: hungry fish are still sluggish, the water still darkens, and very
+hungry and starving fish still show tears.
+
+#### Recording the lines
+
+`scripts/generate-hungry-lines.mjs` asks the talking fish lab's `speak` route for each
+line with the character's OpenAI voice and written direction (`fishVoices.ts`), applies
+the same speed-and-pitch lift the lab plays that voice with, and then plays the finished
+take back into the lab's hearing. A take is kept when it comes back word for word; if
+none of the attempts does, the clearest is kept and the line is reported.
+
+```bash
+LAB_PIN=<parent PIN of that Worker> node scripts/generate-hungry-lines.mjs
+python scripts/level-match-tank-sounds.py --takes tmp/hungry-lines --out frontend/public/sounds/fish
+```
+
+It needs a Worker with an `OPENAI_API_KEY` (the local `worker-lab-test` is fine), ffmpeg
+on PATH, and about 0.7 cent of OpenAI credit a line. `--redo crab:hungry:1` re-records
+single lines; `--only gus` one character.
+
+The first full run (2026-12-28) cost about $0.47 with the retries. Eight takes came back
+unclear on the first pass ("chore" heard as "sure", "No rush" as "No radish") and were
+re-recorded; one line was reworded because "Chores, please!" was heard as "shores" five
+times running in the crab's voice. A cartoon voice pitched up is harder to follow than a
+plain one, which is the reason for the caption. Played back a second time after
+level-matching, 44 of the 48 came back word for word and the other four differed by a
+sigh ("Ohh", "Mm") or one near-miss ("counted" as "countered"). **Nobody has listened to
+these clips yet**; a transcription model has. Gus is slow by design and his lines run
+six to ten seconds.
+
+In a desktop browser with the tank previewed as starving, the first line came 104 seconds
+after the page opened: Gus, fetched at that moment through the shared player, with his
+caption.
+
+To change a line: edit `hungryLines.ts`, re-record it with `--redo`, level-match, and run
+the tests (they check there is a clip on disk for every line). To hear the crying again,
+set `hungryTankCries` to `true`.
 
 Synthesized cues (Web Audio, no files) are unchanged: feed chime (mood reset, coin),
 mermaid shimmer, the submarine's hatch clank (`playHatchClank()`, added 2026-09-08, fore

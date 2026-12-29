@@ -122,6 +122,8 @@ Measured on 2026-12-28, each OpenAI voice reading the same twelve-word line with
 
 They separate on pace and liveliness more than on pitch: two quick ones (Benny bouncy, Crab clipped), a flat low one, and three slow ones that differ in how much the voice moves. **Jeremy listened to the four new voices the same day and said they sound right**, as he had for Benny and Pufferfish, so all six starting voices and directions stand. Pufferfish measures low and flat for a direction that asks for "high but nasal"; he accepted how it sounds, so it is left alone.
 
+**The tank itself now uses these voices**, for one thing: when it is hungry a character says a short recorded line where the fish used to cry. Recorded once from the lab's `speak` route, so the tank still makes no cloud calls; see `docs/features/TANK_SOUNDS.md`, "A hungry tank asks in words".
+
 A hands-free style run with real replies (one person, one thread, six sentences, one of them naming Sheldon) went round Pufferfish, Gus, Sheldon, Crab, Jellyfish, Benny, each in its own manner and each following the thread. Turn-taking itself has not been run with a camera and microphone: the rule and the shared thread are unit-tested, and a typed turn with Gus was run in the browser (first word after 0.9 s).
 
 ## OpenAI as a second cloud (added 2026-12-28)
