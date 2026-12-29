@@ -964,3 +964,31 @@ test('the bracket rule is only in the instructions when there is something overh
   assert.ok(seen[0].messages.some((message) => message.role === 'user' && message.content.includes('(Crab answered: Right.')))
   assert.ok(!system(seen[1]).includes('in brackets'))
 })
+
+// ------------------------------------------------------------------ children
+
+test('a character is told when it is talking to a child, and what never to ask one', async () => {
+  const grown = buildFishSystemPrompt('benny', { speaker: 'Dad' })
+  assert.ok(!grown.includes('is a child'))
+
+  const young = buildFishSystemPrompt('benny', { speaker: 'Lizzy', child: true })
+  assert.match(young, /You are talking with Lizzy\./)
+  const rule = young.split('\n').find((line) => line.includes('is a child'))
+  assert.match(rule, /^- Lizzy is a child\. Use simple words and short sentences\./)
+  assert.match(rule, /Never ask where they live, where they go to school or anything else personal/)
+  assert.match(rule, /never ask them to keep a secret/)
+  assert.match(rule, /tell a grown-up at home/)
+  // It is one more rule: the character and everything else about it are unchanged.
+  assert.equal(young.replace(`\n${rule}`, '').replace(/Lizzy/g, 'Dad'), grown)
+  // With no name to go by, the rule still stands.
+  assert.match(buildFishSystemPrompt('gus', { child: true }), /- This person is a child\./)
+
+  // Only a plain `true` from the page switches it on.
+  const seen = []
+  const ai = { run: async (model, input) => (seen.push(input), { response: 'Hello!' }) }
+  for (const child of [true, 'true', 1, undefined]) {
+    await call(post('reply', { fish: 'benny', speaker: 'Lizzy', text: 'Hi Benny', child, provider: 'workers-ai' }), { ...enabled, AI: ai })
+  }
+  const told = seen.map((input) => input.messages.find((message) => message.role === 'system').content.includes('Lizzy is a child'))
+  assert.deepEqual(told, [true, false, false, false])
+})

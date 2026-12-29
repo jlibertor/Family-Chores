@@ -363,7 +363,14 @@ export function cleanSpeakerName(value: unknown): string | null {
  */
 export function buildFishSystemPrompt(
   fish: FishId,
-  options: { speaker?: string | null; bystanders?: boolean; voiceStyle?: string | null; overheard?: boolean } = {},
+  options: {
+    speaker?: string | null;
+    bystanders?: boolean;
+    voiceStyle?: string | null;
+    overheard?: boolean;
+    /** True when the page says the speaker is a child (anyone can be enrolled since 2026-12-28). */
+    child?: boolean;
+  } = {},
 ): string {
   const character = fishCharacters[fish];
   const speaker = cleanSpeakerName(options.speaker);
@@ -377,6 +384,12 @@ export function buildFishSystemPrompt(
   // Null: the reply is text that a separate voice reads. A string (even an empty one): the model speaks it itself.
   const voiceStyle = typeof options.voiceStyle === "string" ? cleanVoiceStyle(options.voiceStyle) : null;
 
+  // Talking to a child changes how to speak and what never to ask. It is one more rule, not a different character.
+  const child = options.child
+    ? `\n- ${speaker ?? "This person"} is a child. Use simple words and short sentences. Never ask where they live, ` +
+      "where they go to school or anything else personal, and never ask them to keep a secret. If they sound worried, " +
+      "hurt or frightened, say kindly that they should tell a grown-up at home."
+    : "";
   const others = FISH_IDS.filter((id) => id !== fish).map((id) => `${fishCharacters[id].name}, ${fishCharacters[id].known}`);
   // In hands-free mode the characters take turns, so what a tank-mate just said arrives in brackets.
   const overheard = options.overheard
@@ -408,7 +421,7 @@ export function buildFishSystemPrompt(
     ].join("\n"),
     [
       "What you know:",
-      `- ${who}`,
+      `- ${who}${child}`,
       "- You know only what this person has told you in this conversation. If they ask about something they " +
         "haven't told you, say you don't know, in your own voice. Never guess, and never make up a fact about them.",
       "- If you can't tell what was said, ask them to say it again." + bystanders + overheard,
@@ -1084,6 +1097,7 @@ async function reply(body: Record<string, unknown>, env: FishTalkEnv, deps: Fish
   const fish = body.fish;
   const speaker = typeof body.speaker === "string" ? body.speaker : null;
   const bystanders = body.bystanders === true;
+  const child = body.child === true;
   const messages = toClaudeMessages(body.history, text, fish);
   const overheard = hasOverheardTurns(body.history, fish);
 
@@ -1095,12 +1109,12 @@ async function reply(body: Record<string, unknown>, env: FishTalkEnv, deps: Fish
     const voice = typeof spoken?.voice === "string" ? spoken.voice : "";
     const id = voice.startsWith(OPENAI_VOICE_PREFIX) ? voice.slice(OPENAI_VOICE_PREFIX.length) : "";
     if (!openai.voices.some((entry) => entry.id === id)) return fail(400, "Unknown voice.");
-    const system = buildFishSystemPrompt(fish, { speaker, bystanders, overheard, voiceStyle: cleanVoiceStyle(spoken?.style) });
+    const system = buildFishSystemPrompt(fish, { speaker, bystanders, overheard, child, voiceStyle: cleanVoiceStyle(spoken?.style) });
     const stream = await openai.replyStream({ system, messages, voice: id });
     return stream.ok ? eventStream(stream.body) : openAiFailed(stream);
   }
 
-  const system = buildFishSystemPrompt(fish, { speaker, bystanders, overheard });
+  const system = buildFishSystemPrompt(fish, { speaker, bystanders, overheard, child });
 
   const provider = chooseReplyProvider(env, body.provider);
   if (provider === "openai") return replyWithOpenAi(env, fish, system, messages, deps);
