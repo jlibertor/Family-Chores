@@ -12,6 +12,10 @@ import {
   addToDayCounterSql,
   handleTankTalkAdminRequest,
   handleTankTalkRequest,
+  openHouseFactor,
+  openHouseUntil,
+  parseOpenHouse,
+  tankTalkKeys,
   type TankTalkDeps,
 } from "./tankTalk";
 import {
@@ -6746,11 +6750,17 @@ async function handleApiRequest(request: Request, env: Env, ctx: ExecutionContex
 
     // Talking fish lab (voices, transcription, replies). PIN already checked.
     if (url.pathname.startsWith(FISH_TALK_PREFIX)) {
+      // A talking tank open house (./tankTalk.ts) doubles the lab's daily call limit as well.
+      const openHouseRow = await env.DB.prepare("SELECT value FROM app_settings WHERE key = ?1")
+        .bind(tankTalkKeys.openHouse)
+        .first<{ value: string }>();
+      const openHouse = openHouseUntil(parseOpenHouse(openHouseRow?.value), Date.now()) !== null;
       return withCors(
         await handleFishTalkRequest(request, env, url.pathname, {
           ...createFishTalkStore(env.DB),
           // Until there is a key the lab runs on Workers AI alone.
           openai: fishTalkOpenAi(),
+          limitFactor: openHouse ? openHouseFactor : 1,
         }),
       );
     }

@@ -992,3 +992,15 @@ test('a character is told when it is talking to a child, and what never to ask o
   const told = seen.map((input) => input.messages.find((message) => message.role === 'system').content.includes('Lizzy is a child'))
   assert.deepEqual(told, [true, false, false, false])
 })
+
+test('a talking tank open house doubles the lab\'s daily limit', async () => {
+  const ai = fakeAi()
+  const env = { ...enabled, AI: ai, FISH_TALK_DAILY_LIMIT: '2' }
+  const deps = { now: () => Date.UTC(2026, 11, 29, 12), limitFactor: 2 }
+  const status = await (await call(get('status'), env, deps)).json()
+  assert.equal(status.limits.dailyCalls, 4)
+  // Without the factor, or with a nonsense one, it is the configured limit.
+  assert.equal((await (await call(get('status'), env, { now: deps.now })).json()).limits.dailyCalls, 2)
+  assert.equal((await (await call(get('status'), env, { now: deps.now, limitFactor: Number.NaN })).json()).limits.dailyCalls, 2)
+  assert.equal((await (await call(get('status'), { ...enabled, AI: ai }, deps)).json()).limits.dailyCalls, 400)
+})

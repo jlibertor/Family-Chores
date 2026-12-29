@@ -104,6 +104,8 @@ export interface FishTalkDeps {
   results?: FishTalkResultsStore;
   /** Present only when the Worker has an OpenAI key. */
   openai?: FishTalkOpenAi;
+  /** Multiplies the daily call limit: 2 during a talking tank open house (tankTalk.ts). */
+  limitFactor?: number;
 }
 
 // The tank's talking characters. Two fish to begin with; Gus the turtle,
@@ -550,19 +552,21 @@ const usage = { day: "", calls: 0 };
 
 const utcDay = (now: number) => new Date(now).toISOString().slice(0, 10);
 
-function dailyLimit(env: FishTalkEnv): number {
+function dailyLimit(env: FishTalkEnv, deps: FishTalkDeps): number {
   const configured = Number(env.FISH_TALK_DAILY_LIMIT);
-  return Number.isInteger(configured) && configured > 0 ? configured : fishTalkLimits.dailyCalls;
+  const limit = Number.isInteger(configured) && configured > 0 ? configured : fishTalkLimits.dailyCalls;
+  const factor = deps.limitFactor;
+  return typeof factor === "number" && Number.isFinite(factor) && factor > 0 ? Math.round(limit * factor) : limit;
 }
 
 async function takeCall(env: FishTalkEnv, now: number, deps: FishTalkDeps): Promise<boolean> {
   const today = utcDay(now);
-  if (deps.counter) return deps.counter.take(today, dailyLimit(env));
+  if (deps.counter) return deps.counter.take(today, dailyLimit(env, deps));
   if (usage.day !== today) {
     usage.day = today;
     usage.calls = 0;
   }
-  if (usage.calls >= dailyLimit(env)) return false;
+  if (usage.calls >= dailyLimit(env, deps)) return false;
   usage.calls += 1;
   return true;
 }
@@ -722,7 +726,7 @@ async function status(env: FishTalkEnv, now: number, deps: FishTalkDeps): Promis
         { id: "claude", name: "Claude", model: replyModels.claude, available: providerAvailable(env, "claude") },
       ],
     },
-    limits: { ...fishTalkLimits, dailyCalls: dailyLimit(env) },
+    limits: { ...fishTalkLimits, dailyCalls: dailyLimit(env, deps) },
     usage: { day: today, calls: await callsToday(now, deps), durable: Boolean(deps.counter) },
     resultsStore: Boolean(deps.results),
   });
@@ -1185,7 +1189,7 @@ export async function handleFishTalkRequest(
   }
 
   const limitReached = () =>
-    fail(429, `The lab's daily limit of ${dailyLimit(env)} calls has been reached. It resets at midnight UTC.`);
+    fail(429, `The lab's daily limit of ${dailyLimit(env, deps)} calls has been reached. It resets at midnight UTC.`);
 
   // A recording arrives as plain WAV bytes, not JSON.
   if (route === "transcribe" && (request.headers.get("content-type") ?? "").toLowerCase().startsWith("audio/")) {

@@ -36,7 +36,7 @@ export type TankTalkSettings = {
 
 export const defaultTankTalkSettings: TankTalkSettings = { from: "07:00", until: "21:00", cap_cents: 300 };
 
-export const tankTalkLimits = { maxDevices: 5, deviceNameChars: 40, maxCapCents: 2000 } as const;
+export const tankTalkLimits = { maxDevices: 5, deviceNameChars: 40, maxCapCents: 2000, maxOpenHouseHours: 72 } as const;
 
 /** The `app_settings` rows this feature keeps. No migration. */
 export const tankTalkKeys = {
@@ -46,7 +46,55 @@ export const tankTalkKeys = {
   spend: "tank_talk_spend",
   /** "YYYY-MM-DD:count" of spoken replies. */
   turns: "tank_talk_turns",
+  /** When the open house ends, in ms since 1970. "0" is one a parent ended. */
+  openHouse: "tank_talk_open_house",
 } as const;
+
+// ---------------------------------------------------------------- open house
+//
+// An open house is a stretch when the family is meant to play with the tank
+// as much as they like: until it ends the talking hours do not apply (the
+// tank talks at any hour) and the daily cap is doubled. It ends by itself.
+// A parent starts or ends one in Parent setup.
+
+/**
+ * The first open house (Jeremy, 2026-12-28, in the evening: "for the next 48
+ * hours" no time restrictions and double the cost limit, so everyone can play
+ * with it a lot). It is built in so that it began with the deploy and needed
+ * no tap. It ends at 8 pm Pacific on Wednesday 30 December 2026; a parent
+ * ending it, or starting another, replaces it. After that date this constant
+ * does nothing and can be deleted.
+ */
+export const firstOpenHouseUntil = Date.UTC(2026, 11, 31, 4, 0);
+
+/** What an open house does to the daily cap, and to the lab's daily call limit. */
+export const openHouseFactor = 2;
+
+/** The stored end of the open house: a time, 0 for "ended by a parent", or null when none was ever set. */
+export function parseOpenHouse(raw: string | null | undefined): number | null {
+  if (raw === null || raw === undefined || raw.trim() === "") return null;
+  const value = Number(raw);
+  return Number.isFinite(value) && value >= 0 ? value : null;
+}
+
+/** When the open house in force ends, or null when there is none. With nothing stored, the first one applies. */
+export function openHouseUntil(stored: number | null, now: number): number | null {
+  const until = stored ?? firstOpenHouseUntil;
+  return now < until ? until : null;
+}
+
+/** A request from Parent setup to start an open house of so many hours, or (0) to end the one running. */
+export function openHouseChange(body: unknown, now: number): { ok: true; until: number } | { ok: false; error: string } {
+  const hours = body && typeof body === "object" && !Array.isArray(body) ? (body as Record<string, unknown>).hours : undefined;
+  if (typeof hours !== "number" || !Number.isFinite(hours) || hours < 0 || hours > tankTalkLimits.maxOpenHouseHours) {
+    return { ok: false, error: `An open house lasts from 1 to ${tankTalkLimits.maxOpenHouseHours} hours. Send 0 hours to end one.` };
+  }
+  return { ok: true, until: hours === 0 ? 0 : Math.round(now + hours * 3_600_000) };
+}
+
+/** The daily cap in force, in cents: doubled during an open house. */
+export const capInForce = (settings: TankTalkSettings, openHouse: boolean): number =>
+  settings.cap_cents * (openHouse ? openHouseFactor : 1);
 
 /** A tablet the talking tank is switched on for. Only the key's hash is kept. */
 export type TankDevice = { id: string; name: string; hash: string; created_at: string };
@@ -390,23 +438,27 @@ async function today(deps: TankTalkDeps, now: number) {
   return { clock, microdollars: parseDayCounter(spend, clock.day), turns: parseDayCounter(turns, clock.day) };
 }
 
-/** Whether the tank may make a paid call right now, and if not, why. */
+/**
+ * Whether the tank may make a paid call right now, and if not, why. During an
+ * open house the hours do not apply and the cap is doubled; there is still a cap.
+ */
 export function tankTalkOpen(
   settings: TankTalkSettings,
   minutes: number,
   microdollars: number,
   openAiReady: boolean,
+  openHouse = false,
 ): { open: boolean; reason: "ok" | "not_set_up" | "hours" | "cap" } {
   if (!openAiReady) return { open: false, reason: "not_set_up" };
-  if (!withinTankHours(settings, minutes)) return { open: false, reason: "hours" };
-  if (microdollars >= settings.cap_cents * microdollarsPerCent) return { open: false, reason: "cap" };
+  if (!openHouse && !withinTankHours(settings, minutes)) return { open: false, reason: "hours" };
+  if (microdollars >= capInForce(settings, openHouse) * microdollarsPerCent) return { open: false, reason: "cap" };
   return { open: true, reason: "ok" };
 }
 
 const closedMessage = {
   not_set_up: "The talking tank needs an OPENAI_API_KEY secret on the chores server.",
   hours: "The talking tank is outside its hours.",
-  cap: "The talking tank has reached today's spending cap. Recorded lines only until tomorrow.",
+  cap: "The talking tank has reached today's spending cap. It listens again tomorrow.",
 } as const;
 
 /**
@@ -423,12 +475,15 @@ export async function handleTankTalkRequest(request: Request, pathname: string, 
 
   const settings = parseTankTalkSettings(await deps.read(tankTalkKeys.settings));
   const day = await today(deps, now);
-  const state = tankTalkOpen(settings, day.clock.minutes, day.microdollars, deps.openAiReady);
+  const openHouse = openHouseUntil(parseOpenHouse(await deps.read(tankTalkKeys.openHouse)), now);
+  const state = tankTalkOpen(settings, day.clock.minutes, day.microdollars, deps.openAiReady, openHouse !== null);
 
   if (request.method === "GET" && route === "status") {
     return ok({
       device: publicTankDevice(device),
       settings,
+      open_house_until: openHouse,
+      cap_cents_today: capInForce(settings, openHouse !== null),
       open: state.open,
       reason: state.reason,
       day: day.clock.day,
@@ -516,8 +571,10 @@ export async function handleTankTalkAdminRequest(request: Request, pathname: str
 
   const overview = async (current: readonly TankDevice[], currentSettings: TankTalkSettings, extra: Record<string, unknown> = {}) => {
     const day = await today(deps, now);
+    const openHouse = openHouseUntil(parseOpenHouse(await deps.read(tankTalkKeys.openHouse)), now);
     return ok({
       settings: currentSettings,
+      open_house: { until: openHouse, cap_cents: capInForce(currentSettings, openHouse !== null), max_hours: tankTalkLimits.maxOpenHouseHours },
       devices: current.map(publicTankDevice),
       today: { day: day.clock.day, spent_cents: Math.round(day.microdollars / microdollarsPerCent), turns: day.turns },
       openai: deps.openAiReady,
@@ -533,6 +590,14 @@ export async function handleTankTalkAdminRequest(request: Request, pathname: str
     if (!change.ok) return fail(400, change.error);
     await deps.write(tankTalkKeys.settings, JSON.stringify(change.settings));
     return overview(devices, change.settings);
+  }
+
+  // Start an open house of so many hours, or end the one running (0 hours).
+  if (request.method === "PUT" && rest === "open-house") {
+    const change = openHouseChange(await readJson(request), now);
+    if (!change.ok) return fail(400, change.error);
+    await deps.write(tankTalkKeys.openHouse, String(change.until));
+    return overview(devices, settings);
   }
 
   // Switch the talking tank on for a tablet. The key is in this answer and nowhere else, ever.

@@ -8,9 +8,11 @@ import {
   TANK_TALK_PREFIX,
   addToDayCounterSql,
   applyTankTalkChange,
+  capInForce,
   cleanDeviceName,
   defaultTankTalkSettings,
   findTankDevice,
+  firstOpenHouseUntil,
   handleTankTalkAdminRequest,
   handleTankTalkRequest,
   hashTankKey,
@@ -18,10 +20,15 @@ import {
   householdNow,
   microdollarsPerCent,
   newTankKey,
+  openHouseChange,
+  openHouseFactor,
+  openHouseUntil,
   parseDayCounter,
+  parseOpenHouse,
   parseTankDevices,
   parseTankTalkSettings,
   tankTalkKeys,
+  tankTalkLimits,
   tankTalkOpen,
   unknownTurnMicrodollars,
   usageFromStreamTail,
@@ -232,9 +239,14 @@ test('a listener who stops part way still gets the bookkeeping, once', async () 
 // ------------------------------------------------------------------- routes
 
 /** The store over real SQLite (D1 is SQLite), the lab stood in, and deferred work collected. */
-function harness({ now = evening, openAiReady = true, lab } = {}) {
+// `openHouse` is what is stored for the open house: 0, the default here, is
+// "a parent ended it", so the ordinary rules are what these tests see even
+// though their clock falls inside the first, built-in open house. Null stores
+// nothing, which is how production stood when that one began.
+function harness({ now = evening, openAiReady = true, lab, openHouse = 0 } = {}) {
   const sqlite = new DatabaseSync(':memory:')
   sqlite.exec(`CREATE TABLE app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL DEFAULT (datetime('now')))`)
+  if (openHouse !== null) sqlite.prepare('INSERT INTO app_settings (key, value) VALUES (?, ?)').run(tankTalkKeys.openHouse, String(openHouse))
   const calls = []
   const deferred = []
   let seed = 0
@@ -455,4 +467,139 @@ test('the day counter adds within a day and starts again on the next, even with 
   assert.equal(h.value(tankTalkKeys.spend), '2026-12-28:10000')
   await h.deps.addToDay(tankTalkKeys.spend, '2026-12-29', 7)
   assert.equal(h.value(tankTalkKeys.spend), '2026-12-29:7')
+})
+
+// ---------------------------------------------------------------- open house
+
+const hour = 3_600_000
+const putJson = (body) => ({ method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+
+test('the first open house is built in: 48 hours from the evening it was asked for, ending 8 pm on 30 December', () => {
+  assert.equal(new Date(firstOpenHouseUntil).toISOString(), '2026-12-31T04:00:00.000Z')
+  assert.deepEqual(householdNow(firstOpenHouseUntil), { day: '2026-12-30', minutes: 20 * 60 })
+  // Nothing stored: it applies until it ends, and never again.
+  assert.equal(openHouseUntil(null, evening), firstOpenHouseUntil)
+  assert.equal(openHouseUntil(null, firstOpenHouseUntil - 1), firstOpenHouseUntil)
+  assert.equal(openHouseUntil(null, firstOpenHouseUntil), null)
+  assert.equal(openHouseUntil(null, firstOpenHouseUntil + 400 * 24 * hour), null)
+})
+
+test('what a parent stored replaces the built-in one: ended, or another end', () => {
+  assert.equal(parseOpenHouse(null), null)
+  assert.equal(parseOpenHouse(''), null)
+  assert.equal(parseOpenHouse('soon'), null)
+  assert.equal(parseOpenHouse('-5'), null)
+  assert.equal(parseOpenHouse('0'), 0)
+  assert.equal(parseOpenHouse('1798600000000'), 1798600000000)
+  assert.equal(openHouseUntil(0, evening), null, 'ended by a parent, though the built-in one would still be running')
+  assert.equal(openHouseUntil(evening + hour, evening), evening + hour)
+  assert.equal(openHouseUntil(evening + hour, evening + hour), null)
+})
+
+test('an open house is asked for in hours, up to three days; zero ends it', () => {
+  assert.deepEqual(openHouseChange({ hours: 48 }, evening), { ok: true, until: evening + 48 * hour })
+  assert.deepEqual(openHouseChange({ hours: 1.5 }, evening), { ok: true, until: evening + 1.5 * hour })
+  assert.deepEqual(openHouseChange({ hours: 0 }, evening), { ok: true, until: 0 })
+  assert.equal(tankTalkLimits.maxOpenHouseHours, 72)
+  for (const bad of [{ hours: 73 }, { hours: -1 }, { hours: '48' }, { hours: Number.NaN }, {}, null, [48]]) {
+    const result = openHouseChange(bad, evening)
+    assert.equal(result.ok, false, JSON.stringify(bad))
+    assert.match(result.error, /1 to 72 hours/)
+  }
+})
+
+test('during an open house the hours do not apply and the cap is doubled, and there is still a cap', () => {
+  assert.equal(openHouseFactor, 2)
+  assert.equal(capInForce(defaultTankTalkSettings, false), 300)
+  assert.equal(capInForce(defaultTankTalkSettings, true), 600)
+  const threeAm = 3 * 60
+  assert.deepEqual(tankTalkOpen(defaultTankTalkSettings, threeAm, 0, true, false), { open: false, reason: 'hours' })
+  assert.deepEqual(tankTalkOpen(defaultTankTalkSettings, threeAm, 0, true, true), { open: true, reason: 'ok' })
+  assert.equal(tankTalkOpen(defaultTankTalkSettings, threeAm, 300 * microdollarsPerCent, true, true).open, true)
+  assert.equal(tankTalkOpen(defaultTankTalkSettings, threeAm, 600 * microdollarsPerCent - 1, true, true).open, true)
+  assert.deepEqual(tankTalkOpen(defaultTankTalkSettings, threeAm, 600 * microdollarsPerCent, true, true), { open: false, reason: 'cap' })
+  // It does not stand in for the OpenAI key, and a zero cap stays zero.
+  assert.equal(tankTalkOpen(defaultTankTalkSettings, threeAm, 0, false, true).reason, 'not_set_up')
+  assert.equal(tankTalkOpen({ ...defaultTankTalkSettings, cap_cents: 0 }, threeAm, 0, true, true).reason, 'cap')
+})
+
+test('with nothing stored the tank is open at any hour until the first open house ends, on a doubled cap', async () => {
+  const h = harness({ now: lateNight, openHouse: null })
+  const { key } = await switchOn(h)
+  const ask = () => callTank(h, tank('reply', key, jsonBody({ fish: 'benny', text: 'Hi', spoken: { voice: 'openai:coral', style: '' } })))
+
+  const status = await (await callTank(h, tank('status', key))).json()
+  assert.deepEqual(
+    { open: status.open, reason: status.reason, until: status.open_house_until, cap: status.cap_cents_today, settings: status.settings },
+    { open: true, reason: 'ok', until: firstOpenHouseUntil, cap: 600, settings: defaultTankTalkSettings },
+  )
+  assert.equal((await ask()).status, 200, '11 pm, and it answers')
+
+  // The ordinary $3 is not the limit; $6 is.
+  await h.deps.addToDay(tankTalkKeys.spend, '2026-12-28', 300 * microdollarsPerCent)
+  assert.equal((await ask()).status, 200)
+  await h.deps.addToDay(tankTalkKeys.spend, '2026-12-28', 300 * microdollarsPerCent)
+  const capped = await ask()
+  assert.equal(capped.status, 429)
+  assert.equal((await capped.json()).reason, 'cap')
+
+  // 3 am on the 30th: a new day, still the open house.
+  h.clock.value = Date.UTC(2026, 11, 30, 11, 0)
+  assert.equal((await ask()).status, 200)
+
+  // The moment it ends, 8 pm on the 30th, the ordinary rules are back: inside the hours it still answers...
+  h.clock.value = firstOpenHouseUntil
+  const after = await (await callTank(h, tank('status', key))).json()
+  assert.deepEqual({ open: after.open, until: after.open_house_until, cap: after.cap_cents_today }, { open: true, until: null, cap: 300 })
+  // ...and at 11 pm that night it does not.
+  h.clock.value = firstOpenHouseUntil + 3 * hour
+  const late = await ask()
+  assert.equal(late.status, 403)
+  assert.equal((await late.json()).reason, 'hours')
+})
+
+test('a parent can end the open house, and start another that ends by itself', async () => {
+  const h = harness({ now: lateNight, openHouse: null })
+  const { key } = await switchOn(h)
+  const open = async () => (await (await callTank(h, tank('status', key))).json()).open
+
+  const first = await (await callAdmin(h, admin(''))).json()
+  assert.deepEqual(first.open_house, { until: firstOpenHouseUntil, cap_cents: 600, max_hours: 72 })
+  assert.equal(await open(), true)
+
+  const ended = await callAdmin(h, admin('/open-house', putJson({ hours: 0 })))
+  assert.equal(ended.status, 200)
+  assert.deepEqual((await ended.json()).open_house, { until: null, cap_cents: 300, max_hours: 72 })
+  assert.equal(h.value(tankTalkKeys.openHouse), '0')
+  assert.equal(await open(), false, '11 pm again means closed')
+
+  // Weeks later, another one, for two days.
+  const later = Date.UTC(2027, 0, 16, 7, 0)
+  h.clock.value = later
+  assert.equal(await open(), false)
+  const started = await (await callAdmin(h, admin('/open-house', putJson({ hours: 48 })))).json()
+  assert.deepEqual(started.open_house, { until: later + 48 * hour, cap_cents: 600, max_hours: 72 })
+  assert.equal(await open(), true)
+  h.clock.value = later + 48 * hour - 1
+  assert.equal(await open(), true)
+  h.clock.value = later + 48 * hour
+  assert.equal(await open(), false, 'it went back by itself')
+
+  // A bad request changes nothing, and the hours and the cap are still the ones set.
+  const bad = await callAdmin(h, admin('/open-house', putJson({ hours: 500 })))
+  assert.equal(bad.status, 400)
+  assert.equal(h.value(tankTalkKeys.openHouse), String(later + 48 * hour))
+  assert.equal(h.value(tankTalkKeys.settings), null, 'the settings themselves were never touched')
+})
+
+test('an open house doubles whatever cap is set, not just the default', async () => {
+  const h = harness({ openHouse: evening + hour })
+  const { key } = await switchOn(h)
+  await callAdmin(h, admin('/settings', putJson({ cap_cents: 100 })))
+  const status = await (await callTank(h, tank('status', key))).json()
+  assert.equal(status.cap_cents_today, 200)
+  await h.deps.addToDay(tankTalkKeys.spend, '2026-12-28', 199 * microdollarsPerCent)
+  assert.equal((await (await callTank(h, tank('status', key))).json()).open, true)
+  await h.deps.addToDay(tankTalkKeys.spend, '2026-12-28', microdollarsPerCent)
+  assert.equal((await (await callTank(h, tank('status', key))).json()).reason, 'cap')
 })
