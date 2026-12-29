@@ -1,14 +1,27 @@
 // Talking fish lab: the "Talking tank" tab. This is where a parent switches
 // the talking tank on for a tablet, sets its hours and its daily spending
-// cap, sees and switches off the tablets it is on for, and reads back the
-// day's talk with children. Everything here is behind the parent PIN.
+// cap, sees and switches off the tablets it is on for, and reads back what
+// was said to the tank. Everything here is behind the parent PIN.
 // (worker/src/tankTalk.ts has the server's half; ./TalkingTank.tsx runs it.)
 
 import { useCallback, useEffect, useState } from 'react'
 
 import { householdClock } from '../aquarium/hungryLines.ts'
+import { fishNames } from './fishVoices.ts'
 import { errorText, type LabShared } from './labShared'
-import { clockLabel, openHouseEnds, parseKidLog, readTankDevice, tankDeviceKey, tankKidLogKey, type KidLog, type TankDevice } from './tankTalk.ts'
+import {
+  clockLabel,
+  openHouseEnds,
+  parseKidLog,
+  readTankDevice,
+  talkLogText,
+  talkOutcomeNotes,
+  tankDeviceKey,
+  tankKidLogKey,
+  type KidLog,
+  type TalkLogEntry,
+  type TankDevice,
+} from './tankTalk.ts'
 
 type Overview = {
   settings: { from: string; until: string; cap_cents: number }
@@ -19,6 +32,9 @@ type Overview = {
   /** An open house: until `until` the hours do not apply and `cap_cents` (double the usual) is the day's cap. */
   open_house?: { until: number | null; cap_cents: number; max_hours: number }
 }
+
+/** A page of the record of what was said to the tank. */
+type TalkLogPage = { entries: TalkLogEntry[]; more: boolean; keep_days: number }
 
 /** How long an open house started here lasts. */
 const openHouseHours = 48
@@ -51,6 +67,7 @@ export function TankTalkSection({ lab, apiBaseUrl, pin }: { lab: LabShared; apiB
   const [name, setName] = useState('Kitchen tablet')
   const [draft, setDraft] = useState<{ from: string; until: string; cap: string } | null>(null)
   const [kidLog, setKidLog] = useState<KidLog>(readKidLog)
+  const [talkLog, setTalkLog] = useState<TalkLogPage | null>(null)
 
   const call = useCallback(
     async (path: string, init: RequestInit = {}) => {
@@ -74,9 +91,29 @@ export function TankTalkSection({ lab, apiBaseUrl, pin }: { lab: LabShared; apiB
     }
   }, [call])
 
+  /** The record of what was said, newest first; `older` adds the next page to what is shown. */
+  const loadTalkLog = useCallback(
+    async (older = false) => {
+      try {
+        const last = older ? talkLog?.entries.at(-1)?.id : undefined
+        const page = (await call(`/log?limit=100${last ? `&before=${last}` : ''}`)) as unknown as TalkLogPage
+        setTalkLog((current) => (older && current ? { ...page, entries: [...current.entries, ...page.entries] } : page))
+        setError('')
+      } catch (loadError) {
+        setError(errorText(loadError))
+      }
+    },
+    [call, talkLog],
+  )
+
   useEffect(() => {
-    const first = window.setTimeout(() => void load(), 0)
+    const first = window.setTimeout(() => {
+      void load()
+      void loadTalkLog()
+    }, 0)
     return () => window.clearTimeout(first)
+    // Once, when the tab opens: `loadTalkLog` changes with every page it loads.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [load])
 
   const run = async (work: () => Promise<void>) => {
@@ -267,10 +304,77 @@ export function TankTalkSection({ lab, apiBaseUrl, pin }: { lab: LabShared; apiB
       </section>
 
       <section className="panel">
+        <h2>What was said to the fish</h2>
+        <p className="ft-muted">
+          Every sentence the tank heard from someone it recognised, who was at the tank, and what was answered. Kept on the
+          chores server for {talkLog?.keep_days ?? 30} days and then removed. It can be read only here, behind the PIN, and
+          it includes what children say.
+        </p>
+        {talkLog === null && <p className="ft-muted">Loading…</p>}
+        {talkLog !== null && talkLog.entries.length === 0 && <p className="ft-muted">Nothing yet.</p>}
+        <ol className="ft-transcript">
+          {(talkLog?.entries ?? []).map((entry) => (
+            <li key={entry.id}>
+              <p>
+                <strong>{entry.who || 'Someone'}</strong>
+                {entry.child ? ' (child)' : ''},{' '}
+                {new Date(entry.at).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}: {entry.heard}
+              </p>
+              {entry.outcome === 'no_words' || entry.outcome === 'failed' ? (
+                <p className="ft-muted">{talkOutcomeNotes[entry.outcome]}</p>
+              ) : (
+                <p>
+                  <strong>{(fishNames as Record<string, string>)[entry.fish] ?? (entry.fish || 'The tank')}</strong>
+                  {entry.outcome === 'recorded' ? <small> ({talkOutcomeNotes.recorded})</small> : null}: {entry.reply}
+                </p>
+              )}
+            </li>
+          ))}
+        </ol>
+        <div className="ft-row">
+          <button type="button" className="secondary-action" onClick={() => void loadTalkLog()}>
+            Refresh
+          </button>
+          {talkLog?.more && (
+            <button type="button" className="secondary-action" onClick={() => void loadTalkLog(true)}>
+              Show older
+            </button>
+          )}
+          <button
+            type="button"
+            className="secondary-action"
+            disabled={!talkLog || talkLog.entries.length === 0}
+            onClick={() =>
+              void run(async () => {
+                await navigator.clipboard.writeText(talkLogText(talkLog?.entries ?? [], fishNames))
+                setNotice('Copied what is shown, oldest first.')
+              })
+            }
+          >
+            Copy what is shown
+          </button>
+          <button
+            type="button"
+            className="secondary-action"
+            disabled={busy || !talkLog || talkLog.entries.length === 0}
+            onClick={() => {
+              if (!window.confirm('Remove everything in the record of what was said? This cannot be undone.')) return
+              void run(async () => {
+                setTalkLog((await call('/log', { method: 'DELETE' })) as unknown as TalkLogPage)
+                setNotice('The record is empty.')
+              })
+            }}
+          >
+            Clear the record
+          </button>
+        </div>
+      </section>
+
+      <section className="panel">
         <h2>Today's talk with children, on this tablet</h2>
         <p className="ft-muted">
-          What an enrolled child said to the tank today and what it answered. Kept in this browser only, never on the server,
-          and gone when the day changes. Talk with adults is not kept at all.
+          What was said and answered today while an enrolled child was at the tank, as this tablet kept it. This copy is in
+          this browser only and is gone when the day changes. The same talk is also in the record above.
         </p>
         {kidLog.entries.length === 0 && <p className="ft-muted">Nothing today.</p>}
         <ol className="ft-transcript">

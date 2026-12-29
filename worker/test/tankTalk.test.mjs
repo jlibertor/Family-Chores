@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import test from 'node:test'
 
@@ -10,6 +11,10 @@ import {
   applyTankTalkChange,
   capInForce,
   cleanDeviceName,
+  cleanLogEntry,
+  logBefore,
+  logPageSize,
+  tankTalkLogLimits,
   defaultTankTalkSettings,
   findTankDevice,
   firstOpenHouseUntil,
@@ -36,6 +41,10 @@ import {
   watchStreamTail,
   withinTankHours,
 } from '../src/tankTalk.ts'
+import { createTankTalkLogStore, listLogSql } from '../src/tankTalkLog.ts'
+
+/** The record's table, exactly as the migration creates it. */
+const logMigration = readFileSync(new URL('../../database/migrations/0035_tank_talk_log.sql', import.meta.url), 'utf8')
 
 // 2026-12-28, 6:30 pm in the kitchen (02:30 UTC on the 29th).
 const evening = Date.UTC(2026, 11, 29, 2, 30)
@@ -247,6 +256,16 @@ function harness({ now = evening, openAiReady = true, lab, openHouse = 0 } = {})
   const sqlite = new DatabaseSync(':memory:')
   sqlite.exec(`CREATE TABLE app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL DEFAULT (datetime('now')))`)
   if (openHouse !== null) sqlite.prepare('INSERT INTO app_settings (key, value) VALUES (?, ?)').run(tankTalkKeys.openHouse, String(openHouse))
+  sqlite.exec(logMigration)
+  // The slice of the D1 API the record's store uses, over the same SQLite database.
+  const logDb = {
+    prepare: (query) => ({
+      bind: (...values) => ({
+        run: async () => sqlite.prepare(query).run(...values),
+        all: async () => ({ results: sqlite.prepare(query).all(...values) }),
+      }),
+    }),
+  }
   const calls = []
   const deferred = []
   let seed = 0
@@ -264,12 +283,13 @@ function harness({ now = evening, openAiReady = true, lab, openHouse = 0 } = {})
     },
     defer: (work) => deferred.push(work),
     openAiReady,
+    log: createTankTalkLogStore(logDb),
     now: () => harnessNow.value,
     random: (count) => Uint8Array.from({ length: count }, () => (seed = (seed * 31 + 17) % 251)),
   }
   const harnessNow = { value: now }
   const value = (key) => sqlite.prepare('SELECT value FROM app_settings WHERE key = ?').get(key)?.value ?? null
-  return { deps, calls, deferred, value, clock: harnessNow, settle: () => Promise.all(deferred) }
+  return { deps, calls, deferred, value, sqlite, clock: harnessNow, settle: () => Promise.all(deferred) }
 }
 
 const admin = (path, init) => new Request(`https://example.test${TANK_TALK_ADMIN_PATH}${path}`, init)
@@ -397,7 +417,7 @@ test('a spoken reply streams straight through, and what it used is charged when 
   assert.equal((await callTank(h, tank('reply', key, jsonBody({ fish: 'gus', text: 'Hi' })))).status, 400)
 
   // With several people at the glass, who they are goes along too.
-  const group = { ...ask, speaker: null, bystanders: true, present: ['Dad', 'Max'], strangers: true }
+  const group = { ...ask, speaker: null, bystanders: true, present: ['Dad', 'Max'], strangers: true, askedFor: 'benny' }
   await (await callTank(h, tank('reply', key, jsonBody(group)))).text()
   await h.settle()
   assert.deepEqual(h.calls[2].body, {
@@ -408,6 +428,7 @@ test('a spoken reply streams straight through, and what it used is charged when 
     bystanders: true,
     present: ['Dad', 'Max'],
     strangers: true,
+    askedFor: 'benny',
     child: true,
     spoken: ask.spoken,
   })
@@ -618,4 +639,129 @@ test('an open house doubles whatever cap is set, not just the default', async ()
   assert.equal((await (await callTank(h, tank('status', key))).json()).open, true)
   await h.deps.addToDay(tankTalkKeys.spend, '2026-12-28', microdollarsPerCent)
   assert.equal((await (await callTank(h, tank('status', key))).json()).reason, 'cap')
+})
+
+// ------------------------------------------------ the record of what was said
+
+test('an entry for the record is kept to what was said, by whom and how it ended', () => {
+  // Jeremy, 2026-12-29: save the questions that are asked, on the server, with who was at the tank.
+  const sent = { present: ['Dad', ' Quinn '], strangers: false, child: true, fish: 'crab', heard: '  Why is the\nsky blue? ', reply: 'Ask the jellyfish.', outcome: 'answered' }
+  assert.deepEqual(cleanLogEntry(sent), {
+    ok: true,
+    entry: { who: 'Dad and Quinn', child: true, fish: 'crab', heard: 'Why is the sky blue?', reply: 'Ask the jellyfish.', outcome: 'answered' },
+  })
+  // Names are kept to names, nobody twice; someone the tablet could not name is "someone else".
+  assert.equal(cleanLogEntry({ ...sent, present: ['Dad<3>', 'dad', 7, null, 'Mom'], strangers: true }).entry.who, 'Dad, Mom and someone else')
+  assert.equal(cleanLogEntry({ ...sent, present: undefined, strangers: true }).entry.who, '')
+  // The character is one of the six or nobody; only a plain true marks a child.
+  assert.equal(cleanLogEntry({ ...sent, fish: 'shark' }).entry.fish, '')
+  assert.equal(cleanLogEntry({ ...sent, child: 'yes' }).entry.child, false)
+  // What was dropped as too short has no answer to keep.
+  assert.equal(cleanLogEntry({ ...sent, outcome: 'no_words', reply: 'x' }).entry.reply, '')
+  // Long sentences are cut, not refused.
+  assert.equal(cleanLogEntry({ ...sent, heard: 'a'.repeat(5000) }).entry.heard.length, tankTalkLogLimits.heardChars)
+  assert.equal(cleanLogEntry({ ...sent, reply: 'b'.repeat(5000) }).entry.reply.length, tankTalkLogLimits.replyChars)
+
+  assert.equal(cleanLogEntry(null).ok, false)
+  assert.equal(cleanLogEntry({ ...sent, outcome: 'ignored' }).ok, false)
+  assert.equal(cleanLogEntry({ ...sent, heard: '   ' }).ok, false)
+  assert.equal(cleanLogEntry({ ...sent, heard: 12 }).ok, false)
+
+  assert.equal(logPageSize(null), tankTalkLogLimits.pageSize)
+  assert.equal(logPageSize('20'), 20)
+  assert.equal(logPageSize('99999'), tankTalkLogLimits.maxPageSize)
+  assert.equal(logPageSize('-3'), tankTalkLogLimits.pageSize)
+  assert.equal(logBefore(null), null)
+  assert.equal(logBefore('41'), 41)
+  assert.equal(logBefore('x'), null)
+})
+
+test('a tablet adds to the record with its key, and only a parent reads it back', async () => {
+  const h = harness()
+  const { key } = await switchOn(h)
+  const said = { present: ['Quinn'], child: true, fish: 'pufferfish', heard: 'Hey pufferfish, what is happening?', reply: 'Very little. I prefer it that way.', outcome: 'answered' }
+
+  assert.equal((await callTank(h, tank('log', key, jsonBody(said)))).status, 200)
+  h.clock.value += 60_000
+  assert.equal((await callTank(h, tank('log', key, jsonBody({ present: ['Quinn'], child: true, heard: 'Benny', outcome: 'no_words' })))).status, 200)
+  await h.settle()
+
+  // The key that added them cannot read them, and no key adds nothing.
+  assert.equal((await callTank(h, tank('log', key))).status, 404)
+  assert.equal((await callTank(h, tank('log', 'k'.repeat(43), jsonBody(said)))).status, 401)
+  assert.equal((await callTank(h, tank('log', key, jsonBody({ ...said, outcome: 'nonsense' })))).status, 400)
+  assert.equal((await callTank(h, tank('log', key, jsonBody({ ...said, heard: '' })))).status, 400)
+
+  const record = await (await callAdmin(h, admin('/log'))).json()
+  assert.equal(record.keep_days, 30)
+  assert.equal(record.more, false)
+  assert.deepEqual(
+    record.entries.map((entry) => [entry.who, entry.child, entry.fish, entry.heard, entry.reply, entry.outcome]),
+    [
+      ['Quinn', true, '', 'Benny', '', 'no_words'],
+      ['Quinn', true, 'pufferfish', 'Hey pufferfish, what is happening?', 'Very little. I prefer it that way.', 'answered'],
+    ],
+  )
+  assert.equal(record.entries[1].at, evening)
+  assert.equal(record.entries[0].at, evening + 60_000)
+  // Which tablet heard it is kept, never its key.
+  const row = h.sqlite.prepare('SELECT * FROM tank_talk_log ORDER BY id LIMIT 1').get()
+  assert.equal(typeof row.device_id, 'string')
+  assert.ok(row.device_id.length > 0 && !JSON.stringify(row).includes(key))
+  assert.equal(h.value(tankTalkKeys.logged), '2026-12-28:2')
+})
+
+test('the record is added to outside the talking hours too, since it was still said', async () => {
+  // 11 pm Pacific with no open house: the tank is closed, and its last sentence is still recorded.
+  const h = harness({ now: Date.UTC(2026, 11, 29, 7, 0) })
+  const { key } = await switchOn(h)
+  assert.equal((await (await callTank(h, tank('status', key))).json()).open, false)
+  assert.equal((await callTank(h, tank('log', key, jsonBody({ present: ['Dad'], heard: 'Good night, Gus', fish: 'gus', reply: 'Mm. Good night.', outcome: 'recorded' })))).status, 200)
+  assert.equal((await (await callAdmin(h, admin('/log'))).json()).entries.length, 1)
+})
+
+test('the record comes back newest first, a page at a time, and a parent can clear it', async () => {
+  const h = harness()
+  const { key } = await switchOn(h)
+  for (let index = 1; index <= 7; index += 1) {
+    await callTank(h, tank('log', key, jsonBody({ present: ['Dad'], heard: `Question ${index}`, fish: 'benny', reply: `Answer ${index}`, outcome: 'answered' })))
+  }
+  const first = await (await callAdmin(h, admin('/log?limit=3'))).json()
+  assert.deepEqual(first.entries.map((entry) => entry.heard), ['Question 7', 'Question 6', 'Question 5'])
+  assert.equal(first.more, true)
+  const next = await (await callAdmin(h, admin(`/log?limit=3&before=${first.entries.at(-1).id}`))).json()
+  assert.deepEqual(next.entries.map((entry) => entry.heard), ['Question 4', 'Question 3', 'Question 2'])
+  const last = await (await callAdmin(h, admin(`/log?limit=3&before=${next.entries.at(-1).id}`))).json()
+  assert.deepEqual(last.entries.map((entry) => entry.heard), ['Question 1'])
+  assert.equal(last.more, false)
+
+  // Reading a page walks the primary key backwards: no sort, and no more rows than it returns.
+  const plan = h.sqlite.prepare(`EXPLAIN QUERY PLAN ${listLogSql}`).all(null, 3).map((step) => step.detail).join(' | ')
+  assert.ok(!/TEMP B-TREE/i.test(plan), plan)
+
+  const cleared = await (await callAdmin(h, admin('/log', { method: 'DELETE' }))).json()
+  assert.deepEqual(cleared.entries, [])
+  assert.equal((await (await callAdmin(h, admin('/log'))).json()).entries.length, 0)
+})
+
+test('entries older than thirty days go as new ones arrive, and a day holds only so many', async () => {
+  const h = harness()
+  const { key } = await switchOn(h)
+  const said = (heard) => jsonBody({ present: ['Dad'], heard, fish: 'benny', reply: 'Oh!', outcome: 'answered' })
+  await callTank(h, tank('log', key, said('An old question')))
+  await h.settle()
+  h.clock.value += 29 * 24 * 60 * 60 * 1000
+  await callTank(h, tank('log', key, said('A newer question')))
+  await h.settle()
+  assert.equal((await (await callAdmin(h, admin('/log'))).json()).entries.length, 2)
+  h.clock.value += 2 * 24 * 60 * 60 * 1000
+  await callTank(h, tank('log', key, said('A new question')))
+  await h.settle()
+  assert.deepEqual((await (await callAdmin(h, admin('/log'))).json()).entries.map((entry) => entry.heard), ['A new question', 'A newer question'])
+
+  // A stuck tablet cannot fill the database: the day's count is checked before anything is written.
+  const day = householdNow(h.clock.value).day
+  await h.deps.write(tankTalkKeys.logged, `${day}:${tankTalkLogLimits.perDay}`)
+  assert.equal((await callTank(h, tank('log', key, said('One too many')))).status, 429)
+  assert.equal((await (await callAdmin(h, admin('/log'))).json()).entries.length, 2)
 })

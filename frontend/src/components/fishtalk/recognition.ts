@@ -16,6 +16,10 @@ export type FaceObservation = {
   size: number
   /** Similarity to each enrolled profile, 0..1, keyed by profile name. */
   similarities: Record<string, number>
+  /** The same, against what was captured at enrolment only: nothing the tablet learned by itself counts. */
+  anchor?: Record<string, number>
+  /** How alike this face is to the single nearest thing known of each profile. Near 1 means it has nothing new to teach. */
+  closest?: Record<string, number>
 }
 
 export type FrameState = 'no_face' | 'unknown' | 'uncertain' | 'multiple' | 'match'
@@ -405,13 +409,38 @@ export function enrollmentProblem(faces: readonly Pick<FaceObservation, 'score' 
   return null
 }
 
+/** A descriptor the tablet added by itself, later, when it was sure who it was looking at. */
+export type LearnedSample = {
+  /** ISO time it was learned. */
+  at: string
+  values: number[]
+}
+
 export type FaceProfile = {
   name: string
   /** ISO time the profile was enrolled. */
   createdAt: string
   /** One descriptor per capture. Numbers only: no image is kept. */
   captures: number[][]
+  /**
+   * What the tablet has learned of this face since (Jeremy, 2026-12-29: yes,
+   * learn on the tablet). Numbers only, like the captures, kept with them and
+   * gone when the profile goes: enrolling again, forgetting, or its 30 days
+   * running out. See faceLearning.ts for when one is added.
+   */
+  learned?: LearnedSample[]
 }
+
+/** How many learned descriptors a profile keeps. The oldest goes when a new one comes. */
+export const learnedLimit = 8
+
+/** The profile with one more learned descriptor. */
+export function addLearnedSample(profile: FaceProfile, values: readonly number[], at: string, limit = learnedLimit): FaceProfile {
+  return { ...profile, learned: [...(profile.learned ?? []), { at, values: roundDescriptor(values) }].slice(-limit) }
+}
+
+/** Every descriptor known for a profile: what was enrolled, then what was learned. */
+export const profileDescriptors = (profile: FaceProfile): number[][] => [...profile.captures, ...(profile.learned ?? []).map((sample) => sample.values)]
 
 /** Profiles are for a short trial, so they expire on their own. */
 export const profileMaxAgeMs = 30 * 24 * 60 * 60 * 1000
@@ -431,13 +460,19 @@ export function parseProfiles(raw: string | null): FaceProfile[] {
     if (!Array.isArray(parsed)) return []
     return parsed.flatMap((entry): FaceProfile[] => {
       if (!entry || typeof entry !== 'object') return []
-      const { name, createdAt, captures } = entry as Record<string, unknown>
+      const { name, createdAt, captures, learned } = entry as Record<string, unknown>
       if (typeof name !== 'string' || !name || typeof createdAt !== 'string' || !Array.isArray(captures)) return []
-      const clean = captures.filter(
-        (capture): capture is number[] =>
-          Array.isArray(capture) && capture.length > 0 && capture.every((value) => typeof value === 'number' && Number.isFinite(value)),
-      )
-      return clean.length > 0 ? [{ name, createdAt, captures: clean }] : []
+      const isDescriptor = (capture: unknown): capture is number[] =>
+        Array.isArray(capture) && capture.length > 0 && capture.every((value) => typeof value === 'number' && Number.isFinite(value))
+      const clean = captures.filter(isDescriptor)
+      if (clean.length === 0) return []
+      const kept = (Array.isArray(learned) ? learned : [])
+        .filter(
+          (sample): sample is LearnedSample =>
+            Boolean(sample) && typeof (sample as LearnedSample).at === 'string' && isDescriptor((sample as LearnedSample).values),
+        )
+        .slice(-learnedLimit)
+      return [kept.length > 0 ? { name, createdAt, captures: clean, learned: kept } : { name, createdAt, captures: clean }]
     })
   } catch {
     return []

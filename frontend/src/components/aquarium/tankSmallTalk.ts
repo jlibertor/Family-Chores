@@ -96,10 +96,13 @@ export function smallTalkCaption(talker: TalkerId, kind: SmallTalkKind, take: nu
 
 // ------------------------------------------------------------ what was said
 
+/** What people call the characters. */
+const callNames = new Set(['benny', 'bennie', 'ben', 'pufferfish', 'puffer', 'puffy', 'gus', 'sheldon', 'crab', 'crabby', 'jellyfish', 'jelly'])
+
 /** Words that say who is being spoken to, or only pad the sentence. They do not change what kind of sentence it is. */
 const passing = new Set([
   // the characters, and what people call them
-  'benny', 'ben', 'pufferfish', 'puffer', 'puffy', 'gus', 'sheldon', 'crab', 'crabby', 'jellyfish', 'jelly',
+  ...callNames,
   'mr', 'mister', 'fish', 'fishy', 'fishie', 'fishies', 'turtle', 'snail', 'guys', 'everyone', 'everybody', 'buddy', 'friend', 'little', 'guy', 'there',
   // padding
   'um', 'uh', 'er', 'oh', 'so', 'well', 'and', 'ok', 'okay', 'today', 'tonight', 'now', 'again', 'really', 'very', 'much', 'please',
@@ -127,6 +130,23 @@ const kinds: readonly [SmallTalkKind, RegExp][] = [
 
 /** The longest sentence that can be small talk, in words. Longer, and there is probably more to it. */
 export const smallTalkMaxWords = 9
+
+/**
+ * True when a sentence is nothing but somebody's name being called
+ * ("Pufferfish!", "Um, Benny?", "Mister Crab"): no hello and no question.
+ * That is a call to come over, and is answered like a hello (Jeremy,
+ * 2026-12-29: "the ability to call fish to the forefront").
+ */
+export function isJustACall(heard: string): boolean {
+  const words = heard
+    .toLowerCase()
+    .replace(/[’‘]/g, "'")
+    .replace(/[^a-z' ]+/g, ' ')
+    .split(/\s+/)
+    .filter(Boolean)
+  if (words.length === 0 || words.length > 4) return false
+  return words.every((word) => passing.has(word)) && words.some((word) => callNames.has(word))
+}
 
 /**
  * What kind of small talk a heard sentence is, or null when it is not small

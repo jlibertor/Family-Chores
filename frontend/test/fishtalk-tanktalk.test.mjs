@@ -7,6 +7,8 @@ import {
   clockLabel,
   kidLogLabel,
   kidLogLimit,
+  talkLogText,
+  talkOutcomeNotes,
   listNames,
   parseKidLog,
   parseTankDevice,
@@ -344,4 +346,30 @@ test('someone who has only just gone gets the character they were talking to bac
   assert.equal(attendantOnReturn(null, 10_000, 11_000, movers), null)
   assert.equal(attendantOnReturn('gus', 10_000, 11_000, movers), null)
   assert.equal(attendantOnReturn('crab', Number.NEGATIVE_INFINITY, 11_000, movers), null)
+})
+
+test('the record of what was said copies out as plain text, oldest first', () => {
+  const names = { crab: 'Crab', pufferfish: 'Pufferfish' }
+  // 20:05 UTC on 29 December is 12:05 pm Pacific.
+  const at = Date.UTC(2026, 11, 29, 20, 5)
+  const entries = [
+    { id: 4, at: at + 180_000, who: 'Quinn', child: true, fish: 'crab', heard: 'Tell me a joke', reply: '', outcome: 'failed' },
+    { id: 3, at: at + 120_000, who: 'Quinn', child: true, fish: '', heard: 'Benny', reply: '', outcome: 'no_words' },
+    { id: 2, at: at + 60_000, who: 'Dad and Quinn', child: true, fish: 'pufferfish', heard: 'Hi pufferfish', reply: 'Hello. I see we have company.', outcome: 'recorded' },
+    { id: 1, at, who: '', child: false, fish: 'crab', heard: 'Why is the sky blue?', reply: 'Ask the jellyfish.', outcome: 'answered' },
+  ]
+  assert.equal(
+    talkLogText(entries, names),
+    [
+      'Dec 29, 12:05 PM | Someone: Why is the sky blue?',
+      '  Crab: Ask the jellyfish.',
+      'Dec 29, 12:06 PM | Dad and Quinn (child): Hi pufferfish',
+      '  Pufferfish (recorded line): Hello. I see we have company.',
+      'Dec 29, 12:07 PM | Quinn (child): Benny',
+      `  ${talkOutcomeNotes.no_words}`,
+      'Dec 29, 12:08 PM | Quinn (child): Tell me a joke',
+      `  ${talkOutcomeNotes.failed}`,
+    ].join('\n'),
+  )
+  assert.equal(talkLogText([], names), '')
 })

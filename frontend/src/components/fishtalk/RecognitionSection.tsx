@@ -154,7 +154,7 @@ export function RecognitionSection({ lab, previewRef }: { lab: LabShared; previe
                 <strong>{name}</strong>
                 <span>
                   {profile
-                    ? `${profile.captures.length} captures, enrolled ${new Date(profile.createdAt).toLocaleDateString()}`
+                    ? `${profile.captures.length} captures${profile.learned?.length ? `, ${profile.learned.length} learned at the tank since` : ''}, enrolled ${new Date(profile.createdAt).toLocaleDateString()}`
                     : 'not enrolled'}
                 </span>
                 <button
@@ -190,13 +190,15 @@ export function RecognitionSection({ lab, previewRef }: { lab: LabShared; previe
                 {lab.isChild(enrollment.name) ? (
                   <p>
                     {enrollment.name} is a child, so this is a parent&rsquo;s decision. It stores numbers describing
-                    {' '}{enrollment.name}&rsquo;s face on this tablet so the fish can recognise them. No picture is kept, nothing
-                    leaves the tablet, and Forget profile deletes it at any time.
+                    {' '}{enrollment.name}&rsquo;s face on this tablet so the fish can recognise them. Where the talking tank is on,
+                    it adds a few more of those numbers over time, as it sees {enrollment.name} in different light. No picture is
+                    kept, nothing leaves the tablet, and Forget profile deletes all of it at any time.
                   </p>
                 ) : (
                   <p>
                     {enrollment.name}, this stores numbers describing your face on this tablet so the lab can test whether it
-                    recognises you. You can delete them at any time with Forget profile.
+                    recognises you. Where the talking tank is on, it adds a few more of those numbers over time, as it sees you
+                    in different light. You can delete all of them at any time with Forget profile.
                   </p>
                 )}
                 <div className="ft-row">

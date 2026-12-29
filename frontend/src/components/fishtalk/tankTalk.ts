@@ -376,3 +376,55 @@ export function addKidLogEntry(log: KidLog, day: string, entry: KidLogEntry): Ki
   const today = log.day === day ? log.entries : []
   return { day, entries: [...today, { ...entry, heard: entry.heard.slice(0, 600), reply: entry.reply.slice(0, 600) }].slice(-kidLogLimit) }
 }
+
+// ------------------------------------------------ the record of what was said
+
+/**
+ * How a sentence said to the tank ended (worker/src/tankTalk.ts keeps the
+ * record; Jeremy, 2026-12-29: save what is asked, on the server, for 30 days,
+ * with who was at the tank).
+ */
+export type TalkOutcome = 'answered' | 'recorded' | 'no_words' | 'failed'
+
+/** What the tablet sends after each sentence. */
+export type TalkLogReport = {
+  /** Everyone at the glass the tablet could name, and whether someone it could not name was there too. */
+  present: readonly string[]
+  strangers: boolean
+  child: boolean
+  /** The character that answered. Left out when none did. */
+  fish?: string
+  heard: string
+  reply?: string
+  outcome: TalkOutcome
+}
+
+/** One entry as Parent setup reads it back. */
+export type TalkLogEntry = { id: number; at: number; who: string; child: boolean; fish: string; heard: string; reply: string; outcome: TalkOutcome }
+
+/** What is shown in place of an answer when there was none. */
+export const talkOutcomeNotes: Record<TalkOutcome, string> = {
+  answered: '',
+  recorded: 'recorded line',
+  no_words: 'Not answered: too short to be a sentence.',
+  failed: 'Not answered: the reply did not come.',
+}
+
+const logTime = (at: number): string =>
+  new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZone: 'America/Los_Angeles' }).format(at)
+
+/**
+ * The record as plain text, oldest first, for copying out and reading through
+ * elsewhere. `names` gives each character's name as people say it.
+ */
+export function talkLogText(entries: readonly TalkLogEntry[], names: Readonly<Record<string, string>>): string {
+  return [...entries]
+    .sort((a, b) => a.id - b.id)
+    .map((entry) => {
+      const asked = `${logTime(entry.at)} | ${entry.who || 'Someone'}${entry.child ? ' (child)' : ''}: ${entry.heard}`
+      if (entry.outcome === 'no_words' || entry.outcome === 'failed') return `${asked}\n  ${talkOutcomeNotes[entry.outcome]}`
+      const by = names[entry.fish] ?? (entry.fish || 'The tank')
+      return `${asked}\n  ${by}${entry.outcome === 'recorded' ? ' (recorded line)' : ''}: ${entry.reply}`
+    })
+    .join('\n')
+}

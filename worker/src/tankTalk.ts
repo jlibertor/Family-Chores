@@ -48,7 +48,123 @@ export const tankTalkKeys = {
   turns: "tank_talk_turns",
   /** When the open house ends, in ms since 1970. "0" is one a parent ended. */
   openHouse: "tank_talk_open_house",
+  /** "YYYY-MM-DD:count" of entries added to the record of what was said. */
+  logged: "tank_talk_logged",
 } as const;
+
+// ------------------------------------------------- the record of what was said
+//
+// Jeremy, 2026-12-29: "I would like to save the questions that are asked.
+// That way we can review them later and see if we should enhance the
+// intelligence." He chose: on the server, for 30 days, with who was at the
+// tank. That replaces the rule of the day before, that nothing said to the
+// fish is kept on the server. It includes what children say, which is why it
+// can be read only behind the parent PIN and removes itself after 30 days.
+//
+// A tablet adds to the record with its tank key (/api/tank-talk/log) and can
+// do nothing else with it: reading and clearing are Parent setup's
+// (/api/admin/tank-talk/log). The table is in ./tankTalkLog.ts.
+
+export const tankTalkLogLimits = {
+  heardChars: 600,
+  replyChars: 600,
+  nameChars: 40,
+  names: 6,
+  /** Days an entry is kept. */
+  keepDays: 30,
+  /** Entries a day, all tablets together: a stuck tablet cannot fill the database. */
+  perDay: 1000,
+  pageSize: 100,
+  maxPageSize: 500,
+} as const;
+
+/**
+ * How a sentence ended:
+ *
+ *   answered  a character answered it live
+ *   recorded  small talk, answered with one of the character's recorded lines
+ *   no_words  too short to be a sentence (one word that is not a hello or a name), so nobody answered
+ *   failed    it was heard, and the answer did not come
+ */
+export const tankTalkOutcomes = ["answered", "recorded", "no_words", "failed"] as const;
+export type TankTalkOutcome = (typeof tankTalkOutcomes)[number];
+
+/** One sentence said to the tank. */
+export type TankTalkLogEntry = {
+  /** Who the tablet recognised at the tank: "Quinn", "Dad and Quinn", "Dad and someone else". Empty when it named nobody. */
+  who: string;
+  child: boolean;
+  /** The character that answered, or "" when none did. */
+  fish: string;
+  heard: string;
+  reply: string;
+  outcome: TankTalkOutcome;
+};
+
+export type TankTalkLogRow = TankTalkLogEntry & { id: number; at: number };
+
+export interface TankTalkLogStore {
+  add(entry: TankTalkLogEntry, at: number, deviceId: string): Promise<void>;
+  /** Up to `limit` entries, newest first, older than entry `before` when that is given. */
+  list(limit: number, before: number | null): Promise<TankTalkLogRow[]>;
+  /** Removes entries from before `cutoff` (ms since 1970). */
+  prune(cutoff: number): Promise<void>;
+  clear(): Promise<void>;
+}
+
+/** The six characters, as ./fishTalk.ts knows them (this file imports nothing). */
+const logFish = ["benny", "pufferfish", "gus", "sheldon", "crab", "jellyfish"];
+
+const tidyText = (value: unknown, limit: number): string => (typeof value === "string" ? value.replace(/\s+/g, " ").trim().slice(0, limit) : "");
+
+/** Who was at the tank, from the names a tablet sent: kept to names, nobody twice, "Dad, Quinn and Mom". */
+function logWho(present: unknown, strangers: unknown): string {
+  const names: string[] = [];
+  for (const entry of Array.isArray(present) ? present : []) {
+    const name = tidyText(typeof entry === "string" ? entry.replace(/[^\p{L}\p{M} '’-]/gu, "") : "", tankTalkLogLimits.nameChars);
+    if (!name || names.some((other) => other.toLowerCase() === name.toLowerCase())) continue;
+    names.push(name);
+    if (names.length >= tankTalkLogLimits.names) break;
+  }
+  if (strangers === true && names.length > 0) names.push("someone else");
+  return names.length <= 1 ? (names[0] ?? "") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+}
+
+/**
+ * What a tablet sent, as an entry. The names are kept to names and the
+ * character to one of the six, so the record holds what was said and nothing
+ * a page could dress up as something else.
+ */
+export function cleanLogEntry(body: Record<string, unknown> | null): { ok: true; entry: TankTalkLogEntry } | { ok: false; error: string } {
+  if (!body) return { ok: false, error: "Send a JSON body." };
+  const outcome = tankTalkOutcomes.find((entry) => entry === body.outcome);
+  if (!outcome) return { ok: false, error: "Unknown outcome." };
+  const heard = tidyText(body.heard, tankTalkLogLimits.heardChars);
+  if (!heard) return { ok: false, error: "Nothing was said." };
+  return {
+    ok: true,
+    entry: {
+      who: logWho(body.present, body.strangers),
+      child: body.child === true,
+      fish: typeof body.fish === "string" && logFish.includes(body.fish) ? body.fish : "",
+      heard,
+      reply: outcome === "no_words" ? "" : tidyText(body.reply, tankTalkLogLimits.replyChars),
+      outcome,
+    },
+  };
+}
+
+/** How many entries to hand back, from what a request asked for. */
+export function logPageSize(asked: string | null): number {
+  const size = Number(asked);
+  return Number.isInteger(size) && size > 0 ? Math.min(size, tankTalkLogLimits.maxPageSize) : tankTalkLogLimits.pageSize;
+}
+
+/** The entry id to read back from, or null for the newest. */
+export function logBefore(asked: string | null): number | null {
+  const id = Number(asked);
+  return asked !== null && Number.isInteger(id) && id > 0 ? id : null;
+}
 
 // ---------------------------------------------------------------- open house
 //
@@ -414,6 +530,8 @@ export interface TankTalkDeps {
   defer(work: Promise<unknown>): void;
   /** True when the Worker has an OpenAI key. The tank talks with OpenAI voices only. */
   openAiReady: boolean;
+  /** The record of what was said to the tank (./tankTalkLog.ts). */
+  log: TankTalkLogStore;
   now?: () => number;
   random?: (count: number) => Uint8Array;
 }
@@ -492,6 +610,26 @@ export async function handleTankTalkRequest(request: Request, pathname: string, 
     });
   }
 
+  // One sentence and how it ended, for the record a parent reads back. Taken
+  // whenever the key is good, open or closed: the last thing said before the
+  // tank shuts for the night was still said. This is all the key can do with
+  // the record; it cannot read it.
+  if (request.method === "POST" && route === "log") {
+    const cleaned = cleanLogEntry(await readJson(request));
+    if (!cleaned.ok) return fail(400, cleaned.error);
+    if (parseDayCounter(await deps.read(tankTalkKeys.logged), day.clock.day) >= tankTalkLogLimits.perDay) {
+      return fail(429, "Today's record of what was said is full.");
+    }
+    await deps.log.add(cleaned.entry, now, device.id);
+    deps.defer(
+      Promise.all([
+        deps.addToDay(tankTalkKeys.logged, day.clock.day, 1),
+        deps.log.prune(now - tankTalkLogLimits.keepDays * 24 * 60 * 60 * 1000),
+      ]),
+    );
+    return ok({});
+  }
+
   if (request.method !== "POST" || (route !== "hear" && route !== "reply" && route !== "speak")) {
     return fail(404, "Unknown talking tank route.");
   }
@@ -533,6 +671,7 @@ export async function handleTankTalkRequest(request: Request, pathname: string, 
       bystanders: body.bystanders,
       present: body.present,
       strangers: body.strangers,
+      askedFor: body.askedFor,
       child: body.child,
       spoken: body.spoken,
     };
@@ -619,6 +758,19 @@ export async function handleTankTalkAdminRequest(request: Request, pathname: str
     const next = [...devices, device];
     await deps.write(tankTalkKeys.devices, JSON.stringify(next));
     return overview(next, settings, { device: publicTankDevice(device), key });
+  }
+
+  // The record of what was said, newest first, a page at a time.
+  if (request.method === "GET" && rest === "log") {
+    const params = new URL(request.url).searchParams;
+    const size = logPageSize(params.get("limit"));
+    const rows = await deps.log.list(size + 1, logBefore(params.get("before")));
+    return ok({ entries: rows.slice(0, size), more: rows.length > size, keep_days: tankTalkLogLimits.keepDays });
+  }
+
+  if (request.method === "DELETE" && rest === "log") {
+    await deps.log.clear();
+    return ok({ entries: [], more: false, keep_days: tankTalkLogLimits.keepDays });
   }
 
   if (request.method === "DELETE" && rest.startsWith("devices/")) {

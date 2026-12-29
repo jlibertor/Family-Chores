@@ -82,11 +82,16 @@ export class FaceEngine {
     const faces: SeenFace[] = result.face.map((face) => {
       const descriptor = Array.isArray(face.embedding) && face.embedding.length > 0 ? face.embedding : null
       const similarities: Record<string, number> = {}
+      const anchor: Record<string, number> = {}
+      const closest: Record<string, number> = {}
       if (descriptor) {
         for (const profile of profiles) {
-          similarities[profile.name] = profileSimilarity(
-            profile.captures.map((capture) => this.human.match.similarity(descriptor, capture)),
-          )
+          const enrolled = profile.captures.map((capture) => this.human.match.similarity(descriptor, capture))
+          const learned = (profile.learned ?? []).map((sample) => this.human.match.similarity(descriptor, sample.values))
+          // Who it is, from everything known of them; and from the enrolment alone, which is what learning is held to.
+          similarities[profile.name] = profileSimilarity([...enrolled, ...learned])
+          anchor[profile.name] = profileSimilarity(enrolled)
+          closest[profile.name] = Math.max(0, ...enrolled, ...learned)
         }
       }
       const [left, top, width, height] = face.boxRaw
@@ -94,6 +99,8 @@ export class FaceEngine {
         score: face.faceScore || face.boxScore || face.score || 0,
         size: width,
         similarities,
+        anchor,
+        closest,
         box: [left, top, width, height],
         descriptor,
         yaw: degrees(face.rotation?.angle.yaw),

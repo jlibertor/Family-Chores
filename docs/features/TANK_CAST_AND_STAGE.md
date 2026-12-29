@@ -35,7 +35,7 @@ The danios share one roaming point and each keeps a slot beside it: a tight, sli
 
 `tankStage` is one small shared record: which character has the middle, until when, and whether it is speaking. The tank reads it every frame. Three things write to it:
 
-- the talking tank (`fishtalk/TalkingTank.tsx`): the character that comes up to the glass when someone is recognised and the microphone is open for them (a character at the glass means the tank is listening; nobody the camera cannot name is visited), and whoever answers. Which character is random, except that someone who comes back within 45 seconds of going gets the same one again. Several people at the glass share one character, and it stays when the one who came first steps away and another carries the visit on;
+- the talking tank (`fishtalk/TalkingTank.tsx`): the character that comes up to the glass when someone is recognised and the microphone is open for them (a character at the glass means the tank is listening; nobody the camera cannot name is visited), and whoever answers. Which character is random, except that someone who comes back within 45 seconds of going gets the same one again. Several people at the glass share one character, and it stays when the one who came first steps away and another carries the visit on. Calling another character by name, in a sentence or as the name alone, brings that one to the middle in its place; a character that is not in the tank cannot come, and whoever is at the glass answers for it;
 - a hungry line (`hungryLines.ts`): the character that says it;
 - a recorded hello, where those are switched on.
 

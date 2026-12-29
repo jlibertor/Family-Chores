@@ -5,7 +5,7 @@
 import type { Turn } from './conversation'
 import type { FishId } from './fishVoices'
 import { LabError } from './labApi'
-import type { TankStatus } from './tankTalk'
+import type { TalkLogReport, TankStatus } from './tankTalk'
 
 export type TankApi = ReturnType<typeof createTankApi>
 
@@ -44,6 +44,15 @@ export function createTankApi(apiBaseUrl: string, key: string) {
   return {
     status: async () => (await (await call('status')).json()) as TankStatus & { ok: boolean },
 
+    /**
+     * One sentence and how it ended, for the record a parent reads back.
+     * Never waited for and never allowed to fail a turn: a record that could
+     * not be added is a line missing from a list, not a broken conversation.
+     */
+    log: (entry: TalkLogReport): void => {
+      void call('log', post(entry)).catch(() => {})
+    },
+
     /** A recording as WAV bytes, to words. */
     transcribe: async (wav: Uint8Array, signal?: AbortSignal) =>
       (await (await call('hear', { method: 'POST', headers: { 'Content-Type': 'audio/wav' }, body: wav as BodyInit, signal })).json()) as {
@@ -61,6 +70,8 @@ export function createTankApi(apiBaseUrl: string, key: string) {
         /** In company: everyone at the glass the camera can name, and whether a face it cannot name is there too. */
         present?: readonly string[]
         strangers?: boolean
+        /** A character that was called by name and is not in the tank just now. */
+        askedFor?: FishId
         child?: boolean
         spoken: { voice: string; style: string }
       },

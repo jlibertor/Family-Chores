@@ -20,12 +20,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { householdClock, movingTalkers, nextHungryTalker, presentTalkers, type TalkerId } from '../aquarium/hungryLines.ts'
 import { helloCaption, helloCue } from '../aquarium/tankHellos.ts'
-import { smallTalkCue, smallTalkKind, smallTalkLine } from '../aquarium/tankSmallTalk.ts'
+import { isJustACall, smallTalkCue, smallTalkKind, smallTalkLine } from '../aquarium/tankSmallTalk.ts'
 import { playTankCue, stopLazyCue, takeTankCue } from '../aquarium/tankSounds.ts'
 import { stageRestMs, tankStage } from '../aquarium/tankStage.ts'
 import { rememberInTank, rememberedByTank, type Memory } from './conversation.ts'
 import { fishNames, sanitizeVoiceSettings, type FishId, type VoiceSettings } from './fishVoices.ts'
-import { everyone, greetingFor, pickAttendant, whoAnswersAtTank } from './handsFree.ts'
+import { askedForAbsent, everyone, greetingFor, pickAttendant, whoAnswersAtTank } from './handsFree.ts'
 import { HandsFreeController, idleView, type HandsFreeView, type TurnContext, type TurnOutcome } from './handsFreeController'
 import type { HeardUtterance } from './handsFreeMic'
 import { LabError } from './labApi'
@@ -112,7 +112,7 @@ export default function TalkingTank({
 
   const noLog = useCallback(() => {}, [])
   const { recognition, videoRef, canvasRef } = useRecognition(noLog)
-  const { onFrame, setSlowWhenIdle, start: startCamera, stop: stopCamera, error: cameraError } = recognition
+  const { onFrame, setSlowWhenIdle, start: startCamera, stop: stopCamera, error: cameraError, learnSample } = recognition
 
   const [player] = useState(() => new VoicePlayer(api, setSpeaking, () => {}))
   const [voices] = useState(loadTankVoices)
@@ -132,9 +132,11 @@ export default function TalkingTank({
   /** When the person the last character was up for went (`Date.now()`). */
   const leftAtRef = useRef(Number.NEGATIVE_INFINITY)
   const speciesRef = useRef(speciesIds)
+  const turtlePhaseRef = useRef(turtlePhase)
   useEffect(() => {
     speciesRef.current = speciesIds
-  }, [speciesIds])
+    turtlePhaseRef.current = turtlePhase
+  }, [speciesIds, turtlePhase])
 
   /**
    * A character comes up to the glass and waits, saying nothing; or the one
@@ -280,21 +282,43 @@ export default function TalkingTank({
       const abort = new AbortController()
       abortRef.current = abort
       let answering: FishId | null = null
+      /** Once the sentence is known: how to put it in the record, and who was to answer it. */
+      let said: { record: (outcome: 'failed', by: FishId | null) => void; fish: FishId | null } | null = null
       try {
         const heard = (await api.transcribe(encodeWav(utterance.samples, speechSampleRate), abort.signal)).text
-        const small = tankRecordedSmallTalk ? smallTalkKind(heard) : null
+        // Somebody called by name who is not in the tank just now cannot come:
+        // whoever is at the glass says so, in a live answer.
+        const here = presentTalkers({ speciesIds: speciesRef.current, turtlePhase: turtlePhaseRef.current })
+        const askedFor = askedForAbsent(heard, here)
+        // A name and nothing else ("Pufferfish!") is a call to come over, answered like a hello.
+        const small = !tankRecordedSmallTalk || askedFor ? null : (smallTalkKind(heard) ?? (isJustACall(heard) ? 'hi' : null))
         // A cough or a clatter can reach here. Fewer than two words is not a
-        // question, unless it is plainly a hello. (Not a lone "bye" or
-        // "thanks": those are what hearing tends to make of a noise.)
-        if (!heard || (spokenWords(heard).length < 2 && small !== 'hi')) {
+        // question, unless it is plainly a hello or somebody's name. (Not a
+        // lone "bye" or "thanks": those are what hearing tends to make of a noise.)
+        // What was said and how it ended goes into the record a parent reads back (Parent setup, behind the PIN).
+        const record = (outcome: 'answered' | 'recorded' | 'no_words' | 'failed', by: FishId | null, reply = '') =>
+          api.log({
+            present: context.present,
+            strangers: context.strangers,
+            child: context.present.some((name) => isChildName(participants, name)),
+            ...(by ? { fish: by } : {}),
+            heard,
+            reply,
+            outcome,
+          })
+        if (!heard || (spokenWords(heard).length < 2 && small !== 'hi' && !askedFor)) {
           flash(tankNotes.noWords)
+          // A word that was thrown away is worth seeing afterwards: it may have been a child's whole question.
+          if (heard) record('no_words', null)
           return 'no_words'
         }
+        said = { record, fish: null }
 
         // The one at the glass answers, unless another is asked for by name;
         // that one then comes to the middle and is the one being talked to.
-        const fish = whoAnswersAtTank(heard, attendantRef.current, lastSpokeRef.current)
+        const fish = whoAnswersAtTank(heard, attendantRef.current, lastSpokeRef.current, here)
         answering = fish
+        said.fish = fish
         attendantRef.current = fish
         lastAttendantRef.current = fish
         tankStage.take(fish, { speakMs: 0, holdMs: 20_000 })
@@ -357,6 +381,7 @@ export default function TalkingTank({
             if (begun) {
               say(`${fishNames[fish]}: “${line}”`, 3_000)
               keep(line)
+              record('recorded', fish, line)
               return 'answered'
             }
           }
@@ -373,6 +398,7 @@ export default function TalkingTank({
                 history,
                 bystanders: context.company,
                 ...(context.company ? { present: context.present, strangers: context.strangers } : {}),
+                ...(askedFor ? { askedFor } : {}),
                 child,
                 spoken: { voice: settings.openai.voice, style: settings.openai.style },
               },
@@ -396,10 +422,13 @@ export default function TalkingTank({
           keep(reply)
         }
         if (!started) flash(tankNotes.failed)
+        record(started ? 'answered' : 'failed', fish, reply)
         return started ? 'answered' : 'failed'
       } catch (error) {
         closedMeanwhile(error)
         if (!abort.signal.aborted) flash(tankNotes.failed)
+        // Heard, and then the answer fell over: still something that was asked.
+        said?.record('failed', said.fish)
         return 'failed'
       } finally {
         // Said, or not: it stops talking and stays to listen. Whether it then
@@ -425,6 +454,8 @@ export default function TalkingTank({
         // Left out, nobody the camera cannot name is ever noticed.
         hello: tankSpeaksFirst || tankGuestVisits ? () => latest.current.hello() : undefined,
         mayListen: () => latest.current.mayListen,
+        // The tank goes on learning the faces it is sure of, in whatever light it finds them (faceLearning.ts).
+        learn: learnSample,
         onView: setView,
         // An open microphone means sound has started, whatever an earlier look said.
         onMic: (open) => {

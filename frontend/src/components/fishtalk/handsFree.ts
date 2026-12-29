@@ -492,12 +492,12 @@ export function micRetryDue(
  * ways ("Bennie", "jelly fish", "Shelton"), so each takes the likely ones.
  */
 const calledBy: Record<FishId, RegExp> = {
-  benny: /\bbenn(?:y|ie)\b/,
-  pufferfish: /\bpuffer\s?fish\b|\bpuffer\b|\bpuffy\b/,
+  benny: /\bbenn(?:y|ie|ey)\b|\bbeny\b/,
+  pufferfish: /\bpuffer[\s-]?fish\b|\bpuffers?\b|\bpuffy\b/,
   gus: /\bguss?\b/,
-  sheldon: /\bshel(?:don|ton|den)\b/,
-  crab: /\bcrab(?:by)?\b/,
-  jellyfish: /\bjelly\s?fish\b|\bjell(?:y|ie)\b/,
+  sheldon: /\bshel(?:don|ton|den|din)\b/,
+  crab: /\bcrab(?:by|bie|s)?\b/,
+  jellyfish: /\bjelly[\s-]?fish\b|\bjell(?:y|ie)\b/,
 }
 
 /** The character named in what was said, or null. With several named, the first one. */
@@ -526,9 +526,21 @@ export function whoAnswers(heard: string, lastSpoke: FishId | null): FishId {
  * and that one answers. Saying another character's name switches to that one,
  * which is then the one being talked to. With nobody at the glass (no
  * character of the six lives in this tank), they take turns as in the lab.
+ *
+ * `present` is who is in the tank just now. Somebody called who is not
+ * there cannot come: whoever is at the glass answers for them (see
+ * `askedForAbsent`).
  */
-export function whoAnswersAtTank(heard: string, attending: FishId | null, lastSpoke: FishId | null): FishId {
-  return addressedFish(heard) ?? attending ?? nextFish(lastSpoke)
+export function whoAnswersAtTank(heard: string, attending: FishId | null, lastSpoke: FishId | null, present?: readonly FishId[]): FishId {
+  const named = addressedFish(heard)
+  if (named !== null && (present === undefined || present.includes(named))) return named
+  return attending ?? nextFish(lastSpoke)
+}
+
+/** The character that was called and is not in the tank just now, or null. */
+export function askedForAbsent(heard: string, present: readonly FishId[]): FishId | null {
+  const named = addressedFish(heard)
+  return named !== null && !present.includes(named) ? named : null
 }
 
 /**

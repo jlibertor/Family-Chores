@@ -3,6 +3,7 @@ import test from 'node:test'
 
 import {
   addressedFish,
+  askedForAbsent,
   companionsOf,
   defaultFacingDegrees,
   defaultHandsFreeConfig,
@@ -637,6 +638,30 @@ test('at the tank the character at the glass answers, until another is named', (
   // A tank with none of the characters in it: they take turns, as in the lab.
   assert.equal(whoAnswersAtTank('What time is it?', null, null), 'benny')
   assert.equal(whoAnswersAtTank('What time is it?', null, 'benny'), 'pufferfish')
+})
+
+test('calling a character by name brings that one over, if it is in the tank', () => {
+  // Jeremy, 2026-12-29: talking to the crab, "Hey, pufferfish, what's happening?" and the pufferfish comes over.
+  const here = ['benny', 'pufferfish', 'sheldon', 'crab', 'jellyfish']
+  assert.equal(whoAnswersAtTank("Hey, pufferfish, what's happening?", 'crab', 'crab', here), 'pufferfish')
+  assert.equal(askedForAbsent("Hey, pufferfish, what's happening?", here), null)
+  // And it stays the one being talked to.
+  assert.equal(whoAnswersAtTank('And what about you?', 'pufferfish', 'pufferfish', here), 'pufferfish')
+
+  // Gus is not crossing just now: he cannot come, so whoever is at the glass answers for him.
+  assert.equal(whoAnswersAtTank('Gus, are you there?', 'crab', 'crab', here), 'crab')
+  assert.equal(askedForAbsent('Gus, are you there?', here), 'gus')
+  // Nobody called: nobody is missing.
+  assert.equal(askedForAbsent('Are you there?', here), null)
+  // With nobody at the glass either, they take turns.
+  assert.equal(whoAnswersAtTank('Gus?', null, 'benny', here), 'pufferfish')
+
+  // The ways a name comes out of transcription.
+  for (const said of ['Puffer-fish, come here', 'hey puffers', 'Puffy!']) assert.equal(addressedFish(said), 'pufferfish', said)
+  for (const said of ['Benney?', 'beny come here']) assert.equal(addressedFish(said), 'benny', said)
+  for (const said of ['Hey crabs', 'crabbie!']) assert.equal(addressedFish(said), 'crab', said)
+  assert.equal(addressedFish('jelly-fish, hello'), 'jellyfish')
+  assert.equal(addressedFish('Sheldin, wake up'), 'sheldon')
 })
 
 test('who comes up to the glass is random, and not the same one twice running', () => {

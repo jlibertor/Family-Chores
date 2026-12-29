@@ -139,7 +139,7 @@ The lab first offered enrolment only to family members marked as adults, which i
 - **Removing an added person deletes their face profile too.**
 - **Two people never share a name.** If a rename would give two people the same lab name, the first keeps it and the other is left off the list until one is renamed.
 
-What this does not change: a child's spoken sentences go to OpenAI for hearing and the reply exactly as an adult's do, and nothing said is saved. OpenAI's current data-retention terms for the API have not been checked for this project. Recognition has still not been measured on real faces, and children are the harder case: siblings resemble each other and a child can resemble a parent. Run a marked recognition round with the children enrolled before trusting names in hands-free mode.
+What this does not change: a child's spoken sentences go to OpenAI for hearing and the reply exactly as an adult's do. The lab saves nothing that is said; the talking tank, since 2026-12-29, keeps a record of it (see "The record of what was said"). OpenAI's current data-retention terms for the API have not been checked for this project. Recognition has still not been measured on real faces, and children are the harder case: siblings resemble each other and a child can resemble a parent. Run a marked recognition round with the children enrolled before trusting names in hands-free mode.
 
 Checked in a desktop browser: the family's children appeared on the list, a grandparent and a child were added by name, a duplicate name was refused, all of them were offered for enrolment and as speakers, the ratings stayed with the adults, and a typed turn from a child carried `child: true` and got a simple answer from Benny. Not checked: enrolling a real child's face.
 
@@ -147,7 +147,7 @@ Checked in a desktop browser: the family's children appeared on the list, a gran
 
 Jeremy asked what it would take for the tank to "run autonomously": someone who is enrolled walks by, the tank sees their face and talks with them, with no PIN and no button. After a plan and a round of decisions he said to start building. This is stage 1: it works on a tablet a parent has switched on.
 
-**His decisions.** Enrolled adults and children. Children greeted by name. A recorded hello for guests, microphone closed. At most $3 of OpenAI a day, then recorded lines only. 7 am to 9 pm. The day's talk with children kept on the tablet, behind the PIN, wiped nightly. He chose to start building before a tablet trial; the trial is still the biggest unknown (below).
+**His decisions.** Enrolled adults and children. Children greeted by name. A recorded hello for guests, microphone closed. At most $3 of OpenAI a day, then recorded lines only. 7 am to 9 pm. The day's talk with children kept on the tablet, behind the PIN, wiped nightly. He chose to start building before a tablet trial; the trial is still the biggest unknown (below). Two later decisions of his change this list (2026-12-29): what is said to the tank is now also kept on the server for 30 days, with who was at the tank ("The record of what was said"), and the tablet goes on learning the faces it is sure of ("Holding on to a face, and learning it").
 
 **Switching it on.** Parent, Talking fish lab, **Talking tank** tab, on the tablet itself: *Switch the talking tank on for this tablet*. The Worker makes a key for that tablet, keeps only its hash, and hands the key over once; it lives in that browser (`tank.talk.device.v1`). From then on the tank, on that tablet only, loads a small engine beside itself. Other screens showing the tank load nothing. The same tab sets the hours and the cap, lists the tablets it is on for with a *Switch off* for each (which stops that key working at once), shows the day's spend, and shows the day's talk with children.
 
@@ -302,6 +302,66 @@ The lab's hands-free mode follows the same rules and names who is in view in its
 
 **Not done.** Telling which of two people spoke. That needs either watching whose mouth moves or telling voices apart, and neither was tried.
 
+### Holding on to a face, and learning it (2026-12-29)
+
+Jeremy, after a day of the family using it: everything can work, but it is "highly temperamental". Recognition "works great for me as dad" and "for other people it just doesn't really lock in". Quinn has the hardest time: sitting in front of it unrecognised; then, after being enrolled again, recognised and not answered; then, later, talking with it happily. He asked whether recognition could be made more capable, and whether children and parents are handled differently.
+
+**Children and adults are not handled differently until the fish answers.** Finding a face, naming it, enrolment (the same six pictures and the same bar for each), the microphone, the facing rule and the two-word rule are the same code for everyone. The differences come afterwards: the child rule in the reply, the day's log, and the consent wording. So the gap is not a rule. The likely causes, none of them measured on his tablet:
+
+- the face model was built mostly from adult faces, so a child scores lower against their own enrolment;
+- a child who looks like a sibling fails the rule that the best match must be clear of the next (0.06);
+- every frame was judged alone, so a turned head or a grin was a miss, and a sentence counted only if a frame that both named them and saw them facing came within 1.5 seconds before it. That is what "recognised and not answered" looks like;
+- a child is lower in the picture, smaller and at more of an angle;
+- one word ("Benny!") was dropped as noise;
+- six pictures in one light.
+
+**What changed.**
+
+- **A face is followed from frame to frame** by where it is in the picture, and what the frames say is added up (`fishtalk/faceTracks.ts`). One clear frame names it, as before. So do four or more frames that each fall a little short, when their running average is within 0.06 of the line (0.56 with the default 0.62) and clear of the next person. Once named, the face keeps its name for as long as it stays in view, however the later frames come out, unless five frames in a row look clearly more like somebody else. A face out of view for 1.5 seconds starts again from nothing; the 8-second hold on the visit (above) still covers that.
+- **The tablet learns faces** (`fishtalk/faceLearning.ts`; his decision, 2026-12-29). When a face that is alone in view has held its name for two seconds, it may keep one more descriptor of that face as it looks now: at most one every 30 seconds for a person, eight kept, the oldest replaced. Only from a good, roughly straight-on view; only if it still looks like the enrolment itself, counting nothing learned since (similarity 0.5 or more), so what is learned cannot wander far from what a parent enrolled; not if it looks nearly as much like anybody else; and not if it is already much like something known (over 0.8). Numbers only, on the tablet only, stored with the profile (`learned` in `fishtalk.faces.v1`) and gone with it: enrolling again, **Forget profile**, or the 30 days running out, which learning does not put off. The lab's Recognition tab shows how many have been learned. The lab's own hands-free mode does not learn: it measures recognition as enrolled.
+- The enrolment consent text says so.
+
+**The risk in learning** is that a wrong match teaches itself. Enrolling that person again clears what was learned.
+
+**Checked.** Unit tests (`fishtalk-facetracks.test.mjs`, `fishtalk-facelearning.test.mjs`). In the local tank, with the match line raised to 0.9 in the test browser so that altered pictures of an enrolled face were found but not named:
+
+- A picture tilted 35 degrees and one darkened to 15% were each unnamed when shown cold (`?` on the mark).
+- Shown after two and a half seconds of the clear picture, each kept the name for the full 14 seconds it was left up, past the 8 seconds a visit used to be held for.
+- One descriptor was learned from the tilted picture (1,024 numbers; the enrolment date unchanged).
+- After that, both pictures were named when shown cold.
+
+**Not checked.** A real face, a child's above all. The adult stock face used here was named in every darkened and blurred version at the default line; it took the raised line to make it fail, so this says the mechanism works and nothing about how much it helps Quinn. Whether learning drifts over days. Look-alike siblings and a child's height are not addressed.
+
+**If it is still poor for someone,** the next step is to measure rather than guess: a tally on the tablet of how each person's frames come out (named, held, just short, blocked by a look-alike, too small, not facing). Not built.
+
+### Calling a character by name (2026-12-29)
+
+Jeremy: if Quinn is talking to the crab and says "Hey, pufferfish, what's happening?", the pufferfish should come over and take over. That already worked for a sentence with a name in it; it was run in the local tank to be sure, and three gaps were closed.
+
+- **A name in a sentence switches** to that character, which comes to the middle and is the one being talked to from then on (`whoAnswersAtTank`). Unchanged.
+- **A name and nothing else is a call** ("Pufferfish!", "Um, Benny?"). It used to be dropped as too short to be a sentence. Now the character comes over and answers with one of its recorded hellos (`isJustACall` in `aquarium/tankSmallTalk.ts`).
+- **A character that is not in the tank cannot come.** Calling one used to hand it the stage with nobody on it. Now whoever is at the glass answers, and is told to say that the other is not in the tank just now (`askedForAbsent`; the Worker writes the instruction from one of the six names, never from words the page sent). Gus is in the tank only while he is crossing or has arrived.
+- **More spellings of the names** as transcription writes them ("puffer-fish", "Benney", "crabs", "Sheldin").
+
+**Checked.** Unit tests on both sides. In the local tank with a pretend camera and microphone, the heard words typed in for the test, and real replies: with the jellyfish at the glass, "Hey crab, what's happening?" put the crab in the middle and the crab answered; a follow-up with no name was answered by the crab; "Benny!" brought Benny over with a recorded hello and no reply was asked of the AI; "Pufferfish, are you there?" (no pufferfish in the local tank) was answered by Benny, who said Pufferfish was not there.
+
+**Not checked.** The kitchen tablet. How a child's "pufferfish" comes out of transcription: the words were typed in for this test.
+
+### The record of what was said (2026-12-29)
+
+Jeremy: "I would like to save the questions that are asked. That way we can review them later and see if we should enhance the intelligence." Asked where and for how long, he chose: on the server, for 30 days, with who was at the tank.
+
+**This replaces an earlier rule.** Until now nothing said to the fish was kept on the server; the only record was the day's talk with children, on the tablet. That tablet log is still kept as it was.
+
+- **What is kept** (table `tank_talk_log`, migration 0035): the time, which tablet, who it recognised at the tank ("Quinn", "Dad and Quinn", "Dad and someone else"), whether any of them is a child, which character answered, what was heard, what was answered, and how it ended: `answered` (live), `recorded` (a recorded small-talk line), `no_words` (one word that was neither a hello nor a name, so dropped) or `failed`. Speech that was ignored because nobody known was facing the tank is not in it: that is never sent anywhere.
+- **Who can do what.** A tablet adds an entry with its tank key (`POST /api/tank-talk/log`) and can do nothing else with the record. Reading and clearing are Parent setup's, behind the PIN (`GET` and `DELETE /api/admin/tank-talk/log`): **Parent, Talking fish lab, Talking tank, What was said to the fish**, with **Copy what is shown** to take it elsewhere and **Clear the record**.
+- **Limits.** Entries older than 30 days are removed as new ones arrive. At most 1,000 entries a day. Names are kept to letters, the character to one of the six, and text to 600 characters, so the record cannot hold anything a page dresses up as something else.
+- **Cost.** One small insert per sentence, and a read only when a parent opens the tab. Nothing on the `/api/aquarium` poll path.
+
+**Checked.** Unit tests, with the table created from the migration file itself and the SQL run against SQLite. In the local tank: five sentences (two live answers, a recorded hello, an answer for an absent character, and a dropped word) were each added; the Parent page listed them, newest first, with the right character and outcome; the same request without the PIN was refused.
+
+**Not checked.** The live database: the migration is applied by the deploy. Thirty days of real use.
+
 ### The open house (2026-12-28)
 
 Jeremy, that evening: for the next 48 hours no time restrictions, and double the cost limits, so everyone can play with it a lot.
@@ -390,14 +450,15 @@ Real calls through a local Worker on Jeremy's PC, with the same code that is dep
 | Data | Where it goes | Kept |
 | --- | --- | --- |
 | Camera frames | Nowhere. Analysed in the browser. | Never |
-| Face descriptors | `localStorage` on the tablet | Until **Forget**, or 30 days |
+| Face descriptors, enrolled and learned at the tank | `localStorage` on the tablet | Until **Forget**, or 30 days from enrolment |
+| What was said to the talking tank, who was there, and what was answered | The household database (`tank_talk_log`) | 30 days, or until **Clear the record** |
 | Voice recordings | Worker → Cloudflare Workers AI (Whisper) | Not stored by the app |
 | What was said, and replies | Worker → Cloudflare Workers AI (reply model and voice) | Lab session only |
 | Scores, ratings, timings, notes | `localStorage` on the tablet, and one `app_settings` row in the household database | Until **Reset trial data** |
 
 The scorecard is saved with the household a few seconds after each change so the results of a trial run on the kitchen tablet can be read from any device: **Parent → Talking fish lab → Results → Show the saved results**. It holds tallies, ratings, timings and typed notes only. No transcript, recording, picture or face descriptor is ever in it; a test asserts that a turn record has no field that could hold words.
 
-No schema changes, no new tables, no persistent personal history. The lab uses two rows of the existing `app_settings` table (`fish_talk_usage`, `fish_talk_results`). Children were not enrolled at first. Since 2026-12-28 they can be, at a parent's decision: see "Anyone can be enrolled".
+The lab itself makes no schema changes and keeps no personal history: it uses two rows of the existing `app_settings` table (`fish_talk_usage`, `fish_talk_results`). The talking tank is the exception since 2026-12-29: it keeps what was said to it in its own table for 30 days (see "The record of what was said"). Children were not enrolled at first. Since 2026-12-28 they can be, at a parent's decision: see "Anyone can be enrolled".
 
 ## To check on the actual tablet
 
@@ -426,6 +487,8 @@ Continuous listening, automatic greetings, persistent personal histories, D1 cha
 | Worker logic | Routes with a stand-in AI binding: validation before any paid call, the daily limit, Workers AI and Claude reply paths, allowance errors, saved results. | `npm --workspace worker test` |
 | The daily cap | The limit's SQL run against real SQLite (D1 is SQLite): stops at the limit, restarts on a new UTC day, never over-counts with 25 calls at once. | same |
 | Page logic | Blind-round shuffling, loudness matching, WAV encoding, recognition decisions and approach scoring, memory isolation, who-is-speaking, targets, cost, the write-up, host detection. | `npm --workspace frontend test` |
+| Holding on to a face | Following a face between frames, naming it from one clear frame or several near ones, keeping and taking back a name, and when a face is learned from. | same (`fishtalk-facetracks.test.mjs`, `fishtalk-facelearning.test.mjs`) |
+| The record of what was said | What an entry may hold, adding with a tank key, reading and clearing behind the PIN, paging, the 30 days and the daily limit, against the table as the migration creates it. | `npm --workspace worker test` (`tankTalk.test.mjs`) |
 | Hands-free logic | Who is attended to, lingering and greeting, leaving, company, several people at the glass, the facing rule, which fish was named, and the speech finder against quiet rooms, sentences, coughs, a dishwasher and a blender. | same (`fishtalk-handsfree.test.mjs`) |
 | Real cloud calls | Voice → transcription round trip (word-perfect), character and memory conversations, the cap counting in D1. | The **Cloud check** button, or the page itself against a local Worker |
 | OpenAI, real calls | Hearing, a reply, a whole clip, a streamed line and a streamed one-call reply, through a local Worker with the real key: request shapes, timings, token counts and pitch. Then a typed turn each way in the browser. | Needs `OPENAI_API_KEY` in `worker/.dev.vars`; see "Measured against OpenAI" |

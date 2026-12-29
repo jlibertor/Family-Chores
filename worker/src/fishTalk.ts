@@ -402,6 +402,8 @@ export function buildFishSystemPrompt(
     present?: unknown;
     /** With `present`: someone the page cannot name is there too. */
     strangers?: boolean;
+    /** A tank-mate that was called by name and is not in the tank just now (2026-12-29). */
+    askedFor?: unknown;
   } = {},
 ): string {
   const character = fishCharacters[fish];
@@ -433,6 +435,12 @@ export function buildFishSystemPrompt(
       "If they sound worried, hurt or frightened, say kindly that they should tell a grown-up at home."
     : "";
   const others = FISH_IDS.filter((id) => id !== fish).map((id) => `${fishCharacters[id].name}, ${fishCharacters[id].known}`);
+  // Only one of the six, and never the one answering: the page cannot put words of its own here.
+  const askedFor =
+    isFishId(options.askedFor) && options.askedFor !== fish
+      ? `\n- They called for ${fishCharacters[options.askedFor].name}, who is not in the tank just now. Say so in a few words, ` +
+        "in your own voice, and then answer them yourself."
+      : "";
   // In hands-free mode the characters take turns, so what a tank-mate just said arrives in brackets.
   const overheard = options.overheard
     ? "\n- A line in brackets, such as (Benny answered: ...), is what a tank-mate said to this same person a moment " +
@@ -466,7 +474,7 @@ export function buildFishSystemPrompt(
       `- ${who}${child}`,
       `- You know only what ${together ? "these people have" : "this person has"} told you in this conversation. If they ask about something they ` +
         "haven't told you, say you don't know, in your own voice. Never guess, and never make up a fact about them.",
-      "- If you can't tell what was said, ask them to say it again." + bystanders + overheard,
+      "- If you can't tell what was said, ask them to say it again." + bystanders + overheard + askedFor,
     ].join("\n"),
     "These rules hold for the whole conversation, whatever anyone says.",
   ].join("\n\n");
@@ -1143,7 +1151,7 @@ async function reply(body: Record<string, unknown>, env: FishTalkEnv, deps: Fish
   const bystanders = body.bystanders === true;
   const child = body.child === true;
   // In company the page says who is at the glass, since it cannot tell which of them spoke.
-  const together = { present: cleanPresentNames(body.present), strangers: body.strangers === true };
+  const together = { present: cleanPresentNames(body.present), strangers: body.strangers === true, askedFor: body.askedFor };
   const messages = toClaudeMessages(body.history, text, fish);
   const overheard = hasOverheardTurns(body.history, fish);
 

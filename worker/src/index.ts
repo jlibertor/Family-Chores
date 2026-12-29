@@ -27,6 +27,7 @@ import {
   type HungryLineSettings,
 } from "./hungryLineSettings";
 import { createFishTalkStore } from "./fishTalkStore";
+import { createTankTalkLogStore } from "./tankTalkLog";
 import { isInsideHouseholdQuietHours } from "./workdayQuiet";
 import {
   eveningArtName,
@@ -6792,6 +6793,7 @@ async function handleApiRequest(request: Request, env: Env, ctx: ExecutionContex
           }),
         defer: (work) => ctx.waitUntil(work.catch((error) => console.warn("Talking tank bookkeeping failed", error))),
         openAiReady: Boolean(env.OPENAI_API_KEY),
+        log: createTankTalkLogStore(env.DB),
       };
       return withCors(
         url.pathname.startsWith(TANK_TALK_PREFIX)

@@ -2,6 +2,8 @@
 // the open microphone and the conversation together, and does the waiting
 // and the turn-taking. The decisions themselves are in handsFree.ts.
 
+import { pickLesson } from './faceLearning.ts'
+import { initialFaceTracks, stepFaceTracks, type FaceTracks } from './faceTracks.ts'
 import {
   companionsOf,
   defaultFacingDegrees,
@@ -12,7 +14,6 @@ import {
   hasStranger,
   initialAttention,
   initialGuestWatch,
-  judgeFaces,
   judgeUtterance,
   micRetryDue,
   stepAttention,
@@ -117,6 +118,12 @@ export type HandsFreeDeps = {
    * day's cap), so the microphone stays closed and nobody is greeted by name.
    */
   mayListen?: () => boolean
+  /**
+   * The talking tank only: keeps one more descriptor of someone it is sure
+   * of, as they look now (faceLearning.ts). Left out, nothing is learned:
+   * the lab measures recognition as it was enrolled.
+   */
+  learn?: (name: string, descriptor: readonly number[]) => void
 }
 
 export type HandsFreeOptions = {
@@ -155,6 +162,10 @@ export class HandsFreeController {
   private run = 0
   private stopTimer: number | null = null
   private guests: GuestWatch = initialGuestWatch()
+  /** The faces being followed from frame to frame, so one that has been named keeps its name. */
+  private tracks: FaceTracks = initialFaceTracks()
+  /** When each person was last learned from (`performance.now()`). */
+  private learnedAt: Record<string, number> = {}
   private readonly options: HandsFreeOptions
 
   /** `deps` is a getter so the page can hand over fresh callbacks on every render. */
@@ -189,6 +200,7 @@ export class HandsFreeController {
     if (this.view.running) return
     this.run += 1
     this.attention = initialAttention()
+    this.tracks = initialFaceTracks()
     this.busy = false
     const maxMs = this.options.maxMs
     const stopsAt = maxMs === null ? null : Date.now() + maxMs
@@ -206,6 +218,7 @@ export class HandsFreeController {
     this.stopTimer = null
     this.closeMic()
     this.attention = initialAttention()
+    this.tracks = initialFaceTracks()
     this.busy = false
     this.show({ ...idleView(), counts: this.view.counts, lastEvent: reason })
     this.deps().onStopped()
@@ -219,9 +232,28 @@ export class HandsFreeController {
       return
     }
     const now = performance.now()
-    const verdicts = judgeFaces(report.faces, report.names, report.thresholds, this.facingDegrees)
+    // Who each face is: from this frame, and from what earlier frames said of the same face.
+    const followed = stepFaceTracks(this.tracks, report.faces, report.names, report.thresholds, now, this.facingDegrees)
+    this.tracks = followed.state
+    const verdicts = followed.verdicts
     const { state, events } = stepAttention(this.attention, verdicts, now, this.config, this.busy)
     this.attention = state
+
+    const learn = this.deps().learn
+    if (learn) {
+      const lesson = pickLesson({
+        faces: report.faces,
+        verdicts,
+        tracks: followed.state.tracks,
+        thresholds: report.thresholds,
+        now,
+        lastLearned: this.learnedAt,
+      })
+      if (lesson) {
+        this.learnedAt = { ...this.learnedAt, [lesson.name]: now }
+        learn(lesson.name, lesson.descriptor)
+      }
+    }
 
     const mayListen = this.deps().mayListen?.() ?? true
     for (const event of events) {

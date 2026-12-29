@@ -10,6 +10,7 @@ import type { RecognitionSnapshot } from './conversation'
 import { readStored, storageKeys, writeStored } from './labShared'
 import type { Answer, ApproachRecord, FaceProfile, FrameDecision, MatchThresholds, TrackerState } from './recognition'
 import {
+  addLearnedSample,
   createTracker,
   decideFrame,
   defaultThresholds,
@@ -299,6 +300,20 @@ export function useRecognition(updateLog: (change: (current: TrialLog) => TrialL
     setWithheld((current) => current.filter((entry) => entry !== name))
   }, [])
 
+  /**
+   * Keeps one more descriptor of someone already enrolled, as they look now
+   * (faceLearning.ts decides when). Nothing happens for a name that is not
+   * enrolled, and it does not put off the day the profile expires.
+   */
+  const learnSample = useCallback((name: string, descriptor: readonly number[]) => {
+    setProfiles((current) => {
+      if (!current.some((profile) => profile.name === name)) return current
+      const next = current.map((profile) => (profile.name === name ? addLearnedSample(profile, descriptor, new Date().toISOString()) : profile))
+      writeStored(storageKeys.faces, next)
+      return next
+    })
+  }, [])
+
   const forgetProfile = useCallback((name: string) => {
     setProfiles((current) => {
       const next = current.filter((profile) => profile.name !== name)
@@ -346,6 +361,7 @@ export function useRecognition(updateLog: (change: (current: TrialLog) => TrialL
     setThresholds,
     capture,
     saveProfile,
+    learnSample,
     forgetProfile,
     toggleWithheld,
     snapshot,

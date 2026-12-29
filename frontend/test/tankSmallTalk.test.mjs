@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 
 import { talkerIds, talkerNames } from '../src/components/aquarium/hungryLines.ts'
 import {
+  isJustACall,
   smallTalkCaption,
   smallTalkCue,
   smallTalkKind,
@@ -143,4 +144,19 @@ test('every line has its recording, fetched only when it is played', () => {
 test('recorded small talk is switched on, and a recorded answer is not waited for forever', () => {
   assert.equal(tankRecordedSmallTalk, true)
   assert.ok(tankSmallTalkMaxMs >= 8_000 && tankSmallTalkMaxMs <= 20_000)
+})
+
+test('a name and nothing else is a call to come over', () => {
+  // Jeremy, 2026-12-29: "the ability to call fish to the forefront".
+  for (const said of ['Pufferfish!', 'Puffer fish?', 'Um, Benny?', 'Mister Crab', 'Jelly!', 'Gus.', 'Oh, Sheldon']) {
+    assert.equal(isJustACall(said), true, said)
+    // It is not small talk of any other kind: nothing but the name was said.
+    assert.equal(smallTalkKind(said), null, said)
+  }
+  // A hello with a name is a hello already; a question is a question.
+  assert.equal(isJustACall('Hi Benny'), false)
+  assert.equal(smallTalkKind('Hi Benny'), 'hi')
+  assert.equal(isJustACall('Benny, why is the sky blue?'), false)
+  // Padding alone, or nothing, calls nobody.
+  for (const said of ['', 'um', 'okay', 'little guy', 'the fish', 'bye']) assert.equal(isJustACall(said), false, said)
 })
