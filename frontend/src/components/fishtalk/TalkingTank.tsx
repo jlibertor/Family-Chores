@@ -21,7 +21,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { householdClock, movingTalkers, nextHungryTalker, presentTalkers, type TalkerId } from '../aquarium/hungryLines.ts'
 import { helloCaption, helloCue } from '../aquarium/tankHellos.ts'
 import { smallTalkCue, smallTalkKind, smallTalkLine } from '../aquarium/tankSmallTalk.ts'
-import { lazyCueFinished, playTankCue, stopLazyCue } from '../aquarium/tankSounds.ts'
+import { playTankCue, stopLazyCue, takeTankCue } from '../aquarium/tankSounds.ts'
 import { stageRestMs, tankStage } from '../aquarium/tankStage.ts'
 import { rememberInTank, rememberedByTank, type Memory } from './conversation.ts'
 import { fishNames, sanitizeVoiceSettings, type FishId, type VoiceSettings } from './fishVoices.ts'
@@ -319,18 +319,35 @@ export default function TalkingTank({
         }
 
         // Small talk ("hi", "how are you", "bye") is answered with one of the
-        // character's own recorded lines. No reply is asked of the AI.
+        // character's own recorded lines. No reply is asked of the AI. The
+        // line is played by the voice player, the same way a live answer is:
+        // that is the sound this tablet is known to make, and it says whether
+        // the line really began. If it did not (the file would not come, or
+        // would not play), the live voice answers instead: never "Talking"
+        // with nothing to hear.
         if (small) {
-          const take = playTankCue(smallTalkCue(fish, small))
-          const line = take === null ? null : smallTalkLine(fish, small, take)
+          const { take, source } = takeTankCue(smallTalkCue(fish, small))
+          const line = smallTalkLine(fish, small, take)
           if (line) {
-            tankStage.take(fish)
-            say(`${fishNames[fish]}: “${line}”`, tankSmallTalkMaxMs)
-            await lazyCueFinished(tankSmallTalkMaxMs)
+            let begun = false
+            try {
+              await player.playRecording(source, settings.openai.volume, {
+                signal: abort.signal,
+                onStart: () => {
+                  begun = true
+                  tankStage.take(fish)
+                  say(`${fishNames[fish]}: “${line}”`, tankSmallTalkMaxMs)
+                },
+              })
+            } catch {
+              // Falls through to the live voice below.
+            }
             if (abort.signal.aborted) return 'failed'
-            say(`${fishNames[fish]}: “${line}”`, 3_000)
-            keep(line)
-            return 'answered'
+            if (begun) {
+              say(`${fishNames[fish]}: “${line}”`, 3_000)
+              keep(line)
+              return 'answered'
+            }
           }
         }
 
@@ -403,7 +420,7 @@ export default function TalkingTank({
         },
         onStopped: () => {},
       }),
-      tankSpeaksFirst ? { maxMs: null } : { maxMs: null, guests: tankGuestLook },
+      { maxMs: null, guests: tankSpeaksFirst ? undefined : tankGuestLook, releaseMicToSpeak: true },
     )
     engine.setGreeting(tankSpeaksFirst)
     return engine
@@ -415,7 +432,8 @@ export default function TalkingTank({
   // character comes up and stays for as long as they do. It says nothing;
   // what they say to it, it answers. No character without the microphone: it
   // would be a fish that ignores whatever is said to it.
-  const personHere = watching && view.person !== null && view.micOpen
+  // (While it is answering the microphone is let go; it is still theirs.)
+  const personHere = watching && view.person !== null && (view.micOpen || view.busy)
   useEffect(() => {
     if (!personHere || tankSpeaksFirst) return undefined
     attend(tankAttendHoldMs)

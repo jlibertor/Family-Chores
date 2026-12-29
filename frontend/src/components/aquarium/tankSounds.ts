@@ -100,7 +100,8 @@ const smallTalkCues: TankCue[] = talkerIds.flatMap((talker) =>
     label: `${talkerNames[talker]}: small talk (${kind})`,
     when: 'Talking tank: someone says only a hello, how are you, thanks, goodbye or the like',
     files: takes(smallTalkCue(talker, kind), smallTalkLines[talker][kind].length),
-    // Close to the live voice it stands in for, which is matched to an RMS of 0.1.
+    // For the sound board only. The talking tank plays these through its own
+    // voice player (`takeTankCue`), which matches them to the live voice.
     volume: 0.62,
     lazy: true,
   })),
@@ -179,6 +180,8 @@ let unlocked = false
 let unlockInFlight = false
 /** The one player every lazy cue uses. Started once from a touch, so it may play by itself later. */
 let sharedAudio: HTMLAudioElement | null = null
+/** Whether the shared player has been started from a touch. Until it has, some browsers will not let it play by itself. */
+let sharedPrimed = false
 
 /** A twentieth of a second of silence as a WAV, for starting the shared player from a touch. */
 function silentClipUrl(): string {
@@ -215,23 +218,42 @@ function getAudio(source: string) {
  * pointer event every clip gets a silent play/pause so later, untouched
  * moments (a hook at 3 pm, a grumble at bedtime) can still make a sound.
  */
-export function unlockTankAudio() {
-  if (unlocked || unlockInFlight || typeof Audio === 'undefined') return
-  unlockInFlight = true
-  // The shared player is started from this touch too, with silence, so a spoken line can start unprompted later.
+/**
+ * Starts the shared player from a touch, with silence, so a spoken line can
+ * start unprompted later. Tried on every touch until it has worked once: a
+ * line that was asked for before the first touch must not leave the player
+ * locked for good.
+ */
+function primeSharedAudio() {
+  if (sharedPrimed) return
   try {
     if (!sharedAudio) sharedAudio = new Audio()
     const shared = sharedAudio
-    if (!shared.src) {
-      shared.src = silentClipUrl()
-      shared.volume = 0
-      void shared.play().catch(() => {
+    // A line is playing through it right now, so it is plainly allowed to.
+    if (!shared.paused && !shared.ended && shared.currentTime > 0) {
+      sharedPrimed = true
+      return
+    }
+    shared.src = silentClipUrl()
+    shared.volume = 0
+    void shared
+      .play()
+      .then(() => {
+        sharedPrimed = true
+      })
+      .catch(() => {
         // Stays locked until a later touch; a spoken line is then simply not heard.
       })
-    }
   } catch {
     // No Blob URLs here: the spoken lines stay silent, the rest of the tank is unaffected.
   }
+}
+
+export function unlockTankAudio() {
+  if (typeof Audio === 'undefined') return
+  primeSharedAudio()
+  if (unlocked || unlockInFlight) return
+  unlockInFlight = true
   const sources = eagerTankSources()
   let unlockedCount = 0
   let settledCount = 0
@@ -272,34 +294,17 @@ export type PlayTankCueOptions = {
 }
 
 /**
- * Play one take of a cue. Never throws; a blocked or missing file is silent.
- * Returns which take was asked for (0-based), or null where there is no audio.
+ * Picks the next take of a cue without playing it: which one (0-based) and
+ * where its file is. For a caller that plays the file itself. The talking
+ * tank does, through its voice player, because that is the one way of making
+ * sound it knows is working: it is what the open microphone runs on, and it
+ * can tell whether the line really started.
  */
-/**
- * Resolves when the spoken line now playing has finished, or after `maxMs`,
- * whichever is first. For a caller that must keep quiet (or keep a microphone
- * shut) until a recorded line is over.
- */
-export function lazyCueFinished(maxMs: number): Promise<void> {
-  return new Promise((resolve) => {
-    const audio = sharedAudio
-    if (!audio) {
-      resolve()
-      return
-    }
-    let done = false
-    const finish = () => {
-      if (done) return
-      done = true
-      audio.removeEventListener('ended', finish)
-      audio.removeEventListener('error', finish)
-      window.clearTimeout(timer)
-      resolve()
-    }
-    const timer = window.setTimeout(finish, maxMs)
-    audio.addEventListener('ended', finish)
-    audio.addEventListener('error', finish)
-  })
+export function takeTankCue(id: TankCueId, random: () => number = Math.random): { take: number; source: string } {
+  const sources = tankCueSources(tankCue(id))
+  const take = pickTake(sources.length, lastTakeByCue.get(id) ?? null, random)
+  lastTakeByCue.set(id, take)
+  return { take, source: sources[take] }
 }
 
 /** Cuts off the spoken line now playing, if there is one. */
@@ -311,12 +316,15 @@ export function stopLazyCue() {
   }
 }
 
+/**
+ * Play one take of a cue. Never throws; a blocked or missing file is silent.
+ * Returns which take was asked for (0-based), or null where there is no audio.
+ * It cannot tell whether the sound was really made.
+ */
 export function playTankCue(id: TankCueId, options: PlayTankCueOptions = {}): number | null {
   if (typeof Audio === 'undefined') return null
   const cue = tankCue(id)
-  const sources = tankCueSources(cue)
-  const take = pickTake(sources.length, lastTakeByCue.get(id) ?? null)
-  lastTakeByCue.set(id, take)
+  const { take, source } = takeTankCue(id)
   const requested = options.volume ?? cue.volume * (options.scale ?? 1)
   const volume = Math.min(1, Math.max(0, requested))
 
@@ -327,9 +335,9 @@ export function playTankCue(id: TankCueId, options: PlayTankCueOptions = {}): nu
       if (!sharedAudio) sharedAudio = new Audio()
       audio = sharedAudio
       audio.pause()
-      audio.src = sources[take]
+      audio.src = source
     } else {
-      audio = getAudio(sources[take])
+      audio = getAudio(source)
       audio.pause()
       audio.currentTime = 0
     }

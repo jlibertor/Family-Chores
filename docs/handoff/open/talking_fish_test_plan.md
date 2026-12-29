@@ -208,6 +208,22 @@ Which of the two it was on the tablet is not known. Both are fixed, and the tank
 
 **Not checked.** The kitchen tablet. Whether the dark is what stops it recognising him there: if the mark says "can't tell who" at night, the next step is light (the tank brightening when it sees a face), not thresholds.
 
+**That guess was wrong.** Jeremy, straight after: the tablet did recognise him. The mark said "Hi, Dad", then "Talking" when an answer was due, and nothing was heard. The tank's other sounds (squeaks, effects) played, and the lab's conversation worked perfectly on the same tablet. So the changes above fixed real faults but not his.
+
+### Heard, answered, and silent (2026-12-28, late)
+
+**What is known.** The tablet took a sentence and showed "Talking", so recognition, the microphone and the turn all worked. The same build produced sound in a local tank (measured at the output, since nobody can listen there). The silence could not be reproduced. Two things about how the tank speaks differed from the lab conversation that works on that tablet, and both are gone:
+
+- **Recorded answers had their own way of making sound.** A hello or a how-are-you (what anyone says first) was answered by the tank's shared sound player, the one the hungry lines use. That player never says whether it made a sound; when it does not, the mark showed "Talking" for up to twelve seconds with nothing to hear and no other answer. Recorded answers are now played by the voice player, the way a live answer is (`VoicePlayer.playRecording`), and if the line does not begin the live voice answers instead.
+- **The microphone stayed open while a character spoke.** The lab's push-to-talk lets the microphone go before the reply plays. The tank kept it open and ignored it. A device with a microphone held open may play sound as a phone call, with its own volume and route. The tank now lets the microphone go the moment a sentence is taken, before the answer is asked for, and takes it back when the character has finished (`releaseMicToSpeak` in `fishtalk/handsFreeController.ts`; the lab's hands-free mode is unchanged).
+- **The shared sound player is started on every touch until that has worked once.** Before, a spoken line asked for ahead of the first touch could leave it locked for good on a browser that unlocks each player separately. This matters for the hungry lines, which still use it.
+
+Which of these, if either, was the tablet's trouble is not known.
+
+**Checked.** Unit tests. In the local tank, asleep, with a pretend camera and microphone and real OpenAI calls, watching the microphone and measuring the sound reaching the output: a hello was heard, the microphone was let go, a recorded line played (mean level 0.09), the microphone came back and the same character was still at the glass; a question was then heard, the microphone let go, the live reply played (0.15 on a voice's first line of a session, which is always a little hot, 0.10 after), and the microphone came back. With recorded lines made to fail, the live voice answered the hello instead.
+
+**Not checked.** The kitchen tablet. Sound actually leaving a speaker: the measurement is of what the page hands to the device.
+
 ### The open house (2026-12-28)
 
 Jeremy, that evening: for the next 48 hours no time restrictions, and double the cost limits, so everyone can play with it a lot.

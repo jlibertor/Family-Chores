@@ -162,8 +162,14 @@ talk, and if it is, the character that would have answered plays one of its own 
   over nine words is never small talk.
 - **The lines:** 96, in the same file: for each character three hellos, three how-are-yous and
   two of each other kind. They name nobody and state nothing a recording could get wrong.
-- **Playing one** is a tank sound cue, `voice-<character>-talk-<kind>`, take N being line N,
-  fetched when played like the other spoken lines. The same take is not played twice running.
+- **Playing one.** Each kind is a cue, `voice-<character>-talk-<kind>`, take N being line N,
+  and the same take is not played twice running. The talking tank does not play it with
+  `playTankCue`: it asks `takeTankCue` which file, and plays that through its own voice player
+  (`VoicePlayer.playRecording`), the way a live answer is played, brought to the live voice's
+  loudness. That player can tell whether the line really began; `playTankCue` cannot, and a
+  line that silently failed left the tank showing "Talking" with nothing to hear. If the line
+  does not begin, the live voice answers instead. (The sound board in Parent setup still
+  plays these with `playTankCue`.)
   The character takes the stage and wobbles for it, as for a live answer
   (`TANK_CAST_AND_STAGE.md`); the exchange goes into the conversation's short memory, and into
   the day's log for a child, exactly as a live one does.

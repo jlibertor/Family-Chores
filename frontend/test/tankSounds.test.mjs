@@ -4,7 +4,7 @@ import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { allTankSources, pickTake, tankCue, tankCueSources, tankCues } from '../src/components/aquarium/tankSounds.ts'
+import { allTankSources, pickTake, takeTankCue, tankCue, tankCueSources, tankCues } from '../src/components/aquarium/tankSounds.ts'
 
 const soundsDir = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public', 'sounds', 'fish')
 
@@ -63,4 +63,19 @@ test('pickTake covers every other take uniformly and handles edge cases', () => 
   assert.equal(pickTake(3, 7, () => 0), 0) // stale previous index is ignored
   assert.equal(pickTake(2, 0, () => 0.5), 1)
   assert.equal(pickTake(2, 1, () => 0.5), 0)
+})
+
+test('a take can be picked without being played: the file to play, and not the same one twice running', () => {
+  const cue = 'voice-benny-talk-hi'
+  const sources = tankCueSources(tankCue(cue))
+  assert.ok(sources.length > 1)
+  const first = takeTankCue(cue, () => 0)
+  assert.equal(first.source, sources[first.take])
+  assert.match(first.source, /^\/sounds\/fish\/voice-benny-talk-hi-\d+\.mp3$/)
+  // The same roll again lands on a different take, because the last one is skipped.
+  const second = takeTankCue(cue, () => 0)
+  assert.notEqual(second.take, first.take)
+  assert.equal(second.source, sources[second.take])
+  // A cue with one take is always that take.
+  assert.deepEqual(takeTankCue('phone-buzz'), { take: 0, source: tankCueSources(tankCue('phone-buzz'))[0] })
 })

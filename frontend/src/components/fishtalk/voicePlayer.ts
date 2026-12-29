@@ -537,6 +537,49 @@ export class VoicePlayer {
     }
   }
 
+  /**
+   * Plays a recorded line the page serves (an MP3) through the same sound
+   * system as the live voices, brought to the same loudness. `onStart` fires
+   * as the sound begins. It throws when the file cannot be had or sound has
+   * not started on this page, so the caller can answer another way instead
+   * of standing there silent.
+   */
+  async playRecording(url: string, volume: number, options: { onStart?: () => void; signal?: AbortSignal } = {}): Promise<{ finished: boolean }> {
+    this.stop()
+    const turn = (this.generation += 1)
+    try {
+      // Not `audio()`: on a page that may not make sound yet, that waits for a touch that may never come.
+      const context = this.context ?? (this.context = new AudioContext())
+      if (context.state !== 'running') {
+        void context.resume().catch(() => {})
+        throw new Error('Sound has not started on this page yet.')
+      }
+      const key = `file|${url}`
+      let clip = this.clips.get(key)
+      if (!clip) {
+        const response = await fetch(url, { signal: options.signal })
+        if (!response.ok) throw new Error(`The recording could not be fetched (${response.status}).`)
+        clip = this.keepBuffer(key, await context.decodeAudioData(await response.arrayBuffer()))
+      }
+      if (turn !== this.generation || options.signal?.aborted) return { finished: false }
+      const cutOff = () => {
+        if (turn === this.generation) this.stop()
+      }
+      options.signal?.addEventListener('abort', cutOff, { once: true })
+      try {
+        const finished = await this.playClip(clip, 1, volume, () => {
+          this.onSpeaking(true)
+          options.onStart?.()
+        })
+        return { finished }
+      } finally {
+        options.signal?.removeEventListener('abort', cutOff)
+      }
+    } finally {
+      if (turn === this.generation) this.onSpeaking(false)
+    }
+  }
+
   private async playClip(clip: Clip, rate: number, volume: number, started: () => void): Promise<boolean> {
     const context = await this.audio()
     const source = context.createBufferSource()

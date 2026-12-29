@@ -98,7 +98,19 @@ export type HandsFreeOptions = {
   maxMs: number | null
   /** How soon and how often `hello` is called for someone the camera cannot name. Left out, the recorded hello's pace. */
   guests?: GuestConfig
+  /**
+   * The talking tank: let the microphone go for as long as a character is
+   * speaking, and take it again afterwards, instead of keeping it open and
+   * ignoring it. That is how the lab's push-to-talk conversation has always
+   * worked, and it is the one arrangement known to be heard on the kitchen
+   * tablet: with a microphone held open, a device may play sound as a phone
+   * call (its own volume, its own route) and the answer is not heard.
+   */
+  releaseMicToSpeak?: boolean
 }
+
+/** The longest the end of a turn waits for the microphone to come back before carrying on without it. */
+const micReturnMs = 3_000
 
 export class HandsFreeController {
   private readonly deps: () => HandsFreeDeps
@@ -109,6 +121,8 @@ export class HandsFreeController {
   private mic: OpenMic | null = null
   private micWanted = false
   private micOpening = false
+  /** Settles when the try at the microphone now under way (or the last one) is over, whichever way it went. */
+  private micOpened: Promise<void> = Promise.resolve()
   /** When the last try at the microphone began (`performance.now()`). */
   private micTriedAt = Number.NEGATIVE_INFINITY
   private busy = false
@@ -202,6 +216,8 @@ export class HandsFreeController {
     if (!mayListen || !state.person) {
       if (this.mic || this.micWanted) this.closeMic()
     } else if (
+      // While a character is speaking with the microphone let go, the end of the turn takes it back, not this.
+      !(this.busy && this.options.releaseMicToSpeak) &&
       micRetryDue(
         { wanted: true, open: this.mic !== null, opening: this.micOpening, triedAt: this.micTriedAt, problem: this.view.micProblem },
         now,
@@ -233,14 +249,14 @@ export class HandsFreeController {
     })
   }
 
-  private openMic(): void {
+  private openMic(): Promise<void> {
     this.micWanted = true
-    if (this.mic || this.micOpening) return
+    if (this.mic || this.micOpening) return this.micOpened
     this.micOpening = true
     this.micTriedAt = performance.now()
     const run = this.run
     this.show({ micOpening: true })
-    void (async () => {
+    this.micOpened = (async () => {
       try {
         const mic = await openHandsFreeMic(() => this.deps().audio(), (utterance) => void this.heard(utterance))
         if (run !== this.run || !this.micWanted) {
@@ -260,6 +276,16 @@ export class HandsFreeController {
         if (run === this.run) this.show({ micOpening: false })
       }
     })()
+    return this.micOpened
+  }
+
+  /** Lets the microphone go for the length of a turn. It is still wanted: the end of the turn takes it back. */
+  private releaseMic(): void {
+    if (!this.mic) return
+    this.mic.stop()
+    this.mic = null
+    this.deps().onMic(false)
+    this.show({ micOpen: false, hearing: false, room: null, threshold: null })
   }
 
   private closeMic(): void {
@@ -276,8 +302,12 @@ export class HandsFreeController {
   /** Holds the floor for one greeting or one answer; the microphone hears nothing meanwhile. */
   private async takeTurn(work: () => Promise<void>): Promise<void> {
     const run = this.run
+    const release = this.options.releaseMicToSpeak === true
     this.busy = true
-    this.mic?.pause(true)
+    // Let go at once, before the answer is even asked for, so the device has
+    // settled back to playing ordinary sound by the time there is any.
+    if (release) this.releaseMic()
+    else this.mic?.pause(true)
     this.show({ busy: true })
     try {
       await work()
@@ -285,6 +315,10 @@ export class HandsFreeController {
       if (run === this.run) {
         // A short gap so the tail of the fish's own voice is not taken for a reply.
         await new Promise((resolve) => window.setTimeout(resolve, 350))
+        // The microphone back, if its person is still here; the turn is not over until it is (or will not come).
+        if (run === this.run && release && this.micWanted && this.attention.person && (this.deps().mayListen?.() ?? true)) {
+          await Promise.race([this.openMic(), new Promise((resolve) => window.setTimeout(resolve, micReturnMs))])
+        }
         if (run === this.run) {
           this.busy = false
           this.mic?.pause(false)
