@@ -7,6 +7,14 @@ import { nextHatchWindowTime } from "./eggWindow";
 import { FISH_TALK_PREFIX, handleFishTalkRequest, type FishTalkEnv } from "./fishTalk";
 import { createFishTalkOpenAi } from "./fishTalkOpenAi";
 import {
+  TANK_TALK_ADMIN_PATH,
+  TANK_TALK_PREFIX,
+  addToDayCounterSql,
+  handleTankTalkAdminRequest,
+  handleTankTalkRequest,
+  type TankTalkDeps,
+} from "./tankTalk";
+import {
   applyHungryLineChange,
   defaultHungryLineSettings,
   hungryLineKeyList,
@@ -83,7 +91,7 @@ type FishMessageSelectionMode = "random" | "escalation";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "Content-Type, X-Parent-Pin",
+  "Access-Control-Allow-Headers": "Content-Type, X-Parent-Pin, X-Tank-Key",
   "Access-Control-Allow-Methods": "GET,POST,PUT,DELETE,OPTIONS",
 };
 
@@ -6719,24 +6727,67 @@ async function handleApiRequest(request: Request, env: Env, ctx: ExecutionContex
       return unauthorized();
     }
 
-    // Talking fish lab (voices, transcription, replies). PIN already checked.
-    if (url.pathname.startsWith(FISH_TALK_PREFIX)) {
-      const response = await handleFishTalkRequest(request, env, url.pathname, {
-        ...createFishTalkStore(env.DB),
-        // Only with a key: until then the lab runs on Workers AI alone.
-        openai: env.OPENAI_API_KEY
-          ? createFishTalkOpenAi(env.OPENAI_API_KEY, {
-              models: {
-                voice: env.FISH_TALK_OPENAI_VOICE_MODEL,
-                transcription: env.FISH_TALK_OPENAI_TRANSCRIPTION_MODEL,
-                reply: env.FISH_TALK_OPENAI_REPLY_MODEL,
-              },
-            })
-          : undefined,
-      });
+    // The OpenAI client the talking fish lab and the talking tank share. Only with a key.
+    const fishTalkOpenAi = () =>
+      env.OPENAI_API_KEY
+        ? createFishTalkOpenAi(env.OPENAI_API_KEY, {
+            models: {
+              voice: env.FISH_TALK_OPENAI_VOICE_MODEL,
+              transcription: env.FISH_TALK_OPENAI_TRANSCRIPTION_MODEL,
+              reply: env.FISH_TALK_OPENAI_REPLY_MODEL,
+            },
+          })
+        : undefined;
+    const withCors = (response: Response) => {
       const headers = new Headers(response.headers);
       for (const [name, value] of Object.entries(corsHeaders)) headers.set(name, value);
       return new Response(response.body, { status: response.status, headers });
+    };
+
+    // Talking fish lab (voices, transcription, replies). PIN already checked.
+    if (url.pathname.startsWith(FISH_TALK_PREFIX)) {
+      return withCors(
+        await handleFishTalkRequest(request, env, url.pathname, {
+          ...createFishTalkStore(env.DB),
+          // Until there is a key the lab runs on Workers AI alone.
+          openai: fishTalkOpenAi(),
+        }),
+      );
+    }
+
+    // The talking tank (./tankTalk.ts): the tank's own routes take the tablet's
+    // key instead of the PIN; Parent setup's side is under /api/admin/, so the
+    // PIN is already checked.
+    if (url.pathname.startsWith(TANK_TALK_PREFIX) || url.pathname === TANK_TALK_ADMIN_PATH || url.pathname.startsWith(`${TANK_TALK_ADMIN_PATH}/`)) {
+      const settingsRow = (key: string) => env.DB.prepare("SELECT value FROM app_settings WHERE key = ?1").bind(key).first<{ value: string }>();
+      const deps: TankTalkDeps = {
+        read: async (key) => (await settingsRow(key))?.value ?? null,
+        write: async (key, value) => {
+          await env.DB.prepare(
+            `INSERT INTO app_settings (key, value, updated_at)
+             VALUES (?1, ?2, datetime('now'))
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+          )
+            .bind(key, value)
+            .run();
+        },
+        addToDay: async (key, day, amount) => {
+          await env.DB.prepare(addToDayCounterSql).bind(key, day, Math.round(amount)).run();
+        },
+        // The lab's own checks, without its daily call limit: the tank has a spending cap of its own.
+        lab: (route, labRequest) =>
+          handleFishTalkRequest(labRequest, env, `${FISH_TALK_PREFIX}${route}`, {
+            openai: fishTalkOpenAi(),
+            counter: { take: async () => true, read: async () => 0 },
+          }),
+        defer: (work) => ctx.waitUntil(work.catch((error) => console.warn("Talking tank bookkeeping failed", error))),
+        openAiReady: Boolean(env.OPENAI_API_KEY),
+      };
+      return withCors(
+        url.pathname.startsWith(TANK_TALK_PREFIX)
+          ? await handleTankTalkRequest(request, url.pathname, deps)
+          : await handleTankTalkAdminRequest(request, url.pathname, deps),
+      );
     }
 
     if (request.method === "GET" && url.pathname === "/api/admin/members") {

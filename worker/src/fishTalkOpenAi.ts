@@ -16,6 +16,14 @@
 // "may not match your text word for word", so the words it actually said come
 // back with the clip for the page to compare.
 //
+// Every chat call sends `store: false`. Without it OpenAI follows the
+// project's API call logging setting, which can save a completion for later
+// retrieval. With it, what OpenAI keeps is its abuse-monitoring log (prompts
+// and responses, up to 30 days) and the generated audio as application state
+// for up to 24 hours; a transcription keeps neither
+// (https://developers.openai.com/api/docs/guides/your-data, read 2026-12-28).
+// This matters more now that children can be enrolled.
+//
 // Plain requests, no SDK: the same reasoning as the Claude path in fishTalk.ts.
 
 import type { ChatMessage, FishTalkOpenAi, OpenAiFailure, OpenAiVoiceUsage } from "./fishTalk";
@@ -150,6 +158,7 @@ export function createFishTalkOpenAi(
         headers: { ...authorization, "content-type": "application/json" },
         body: JSON.stringify({
           model: models.voice,
+          store: false,
           modalities: ["text", "audio"],
           audio: { voice, format: "pcm16" },
           stream: true,
@@ -194,6 +203,7 @@ export function createFishTalkOpenAi(
       }>(
         {
           model: models.voice,
+          store: false,
           modalities: ["text", "audio"],
           audio: { voice, format: "mp3" },
           messages: [
@@ -250,6 +260,7 @@ export function createFishTalkOpenAi(
       }>(
         {
           model: models.reply,
+          store: false,
           messages: [{ role: "system", content: system }, ...messages],
           // Thinking would only add to the wait before a two-sentence line.
           reasoning_effort: "none",
