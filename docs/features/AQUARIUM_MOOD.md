@@ -40,9 +40,9 @@ The extremes should feel unmistakable even from across the room.
 | `happy` | The water literally sparkles; fish swim fast and joyfully, occasionally make delight sounds, and may discover a positive mystery event. | No hunger hook. |
 | `content` | Calm light, ordinary swimming, and quiet ambient tank behavior. | No hunger hook. |
 | `peckish` | Energy begins to soften, but the fish are still responsive. | Every 15 minutes, always unbaited. |
-| `hungry` | Fish are visibly sluggish. They no longer moan; every 8 to 14 minutes by day one of the tank's characters says a line (see `TANK_SOUNDS.md`, "A hungry tank asks in words"). | Every 10 minutes, with a worm 75% of the time; it cannot capture a fish. |
+| `hungry` | Fish are visibly sluggish. They no longer moan; up to six times a day, between 6 pm and 9 pm unless Parent setup says otherwise, one of the tank's characters says a line (see `TANK_SOUNDS.md`, "A hungry tank asks in words"). | Every 10 minutes, with a worm 75% of the time; it cannot capture a fish. |
 | `very_hungry` | Fish are more lethargic, the water looks worse, and distressed sounds become more noticeable. | Every 7 minutes, always with a worm and with a 10% chance to attempt a capture. |
-| `sad` | The panic/misery state: very dark, murky and extremely sluggish, with tears. The unhappy moans are off; a character says an urgent line every 3 to 6 minutes by day. | Every 5 minutes, always baited, with a 25% chance to attempt a capture. |
+| `sad` | The panic/misery state: very dark, murky and extremely sluggish, with tears. The unhappy moans are off; a character says an urgent line on the same six-a-day rule as a hungry tank. | Every 5 minutes, always baited, with a 25% chance to attempt a capture. |
 
 Panic mode uses the full `sad` presentation and hook behavior.
 

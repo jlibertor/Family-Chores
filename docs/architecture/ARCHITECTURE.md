@@ -40,6 +40,8 @@ There are no session-selection or login endpoints. A completion accepts the memb
 
 All `/api/admin/*` routes require `X-Parent-Pin`, including the completion history used by reports. The Worker fails closed when `PARENT_PIN` is missing.
 
+Household settings are rows of `app_settings`, changed with `PUT /api/admin/settings`: test mode, a booked cat paw, and when the tank may say it is hungry (`hungry_lines`: lines a day, a time window and the gap between lines; see `docs/features/TANK_SOUNDS.md`). The last two also ride down with `GET /api/aquarium`, read together by primary key.
+
 ## Talking fish lab
 
 A Parent-only debug page (**Parent → Talking fish lab**) for a trial on the kitchen tablet: can the adults tell the fish apart by ear, does the tablet know who is there, and is a short chat fun and fast. It is a test bench, not part of the tank; nothing in the shared flow depends on it. The plan, tablet protocol and test notes are in `docs/handoff/open/talking_fish_test_plan.md`.

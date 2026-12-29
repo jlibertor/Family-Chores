@@ -35,8 +35,8 @@ Built 2026-09-07 from Jeremy's first ElevenLabs batch (64 takes, 18 cues).
 | `small-creature-happy` | 4 | 40% | Happy alternate; 0.9 s after the disco pearl |
 | `hungry-complaint` | 4 | mood table | **Not played since 2026-12-28** (see "A hungry tank asks in words"). Was: hungry vocal (70%), grumble the other 30%; and the fish muttering at a harmless worm on the hook |
 | `tank-grumble` | 4 | mood table | **Not played since 2026-12-28.** Was: very hungry/starving vocal (65%), complaint the other 35% |
-| `voice-<character>-hungry` (six cues) | 4 each | 42% | A hungry tank: one character says a line, every 8 to 14 minutes |
-| `voice-<character>-urgent` (six cues) | 4 each | 42% | A very hungry tank (every 5 to 9 minutes) or a starving one (every 3 to 6) |
+| `voice-<character>-hungry` (six cues) | 4 each | 42% | A hungry tank: one character says a line, at most six times a day, 6 pm to 9 pm (set in Parent setup) |
+| `voice-<character>-urgent` (six cues) | 4 each | 42% | A very hungry or starving tank, on the same rule |
 | `hook-armed-dun` | 4 | 38% | A baited hook that can take a fish |
 | `fish-caught-oops` | 4 | 45% | The hook lifts a fish out |
 | `pearl-shimmer` | 4 | 42% | Tank surprise: disco pearl |
@@ -69,14 +69,27 @@ Crab, Jellyfish: the talking fish lab's cast) says a short line in its own voice
 - **The words** are in `frontend/src/components/aquarium/hungryLines.ts`: four mild lines
   and four urgent ones for each character, 48 in all. They nudge towards chores and are
   meant to be funny, not to make a child feel bad; a test keeps scolding words out.
-- **How often.** Hungry: every 8 to 14 minutes. Very hungry: every 5 to 9. Starving: every
-  3 to 6. That is four or more times rarer than the crying was. The first line after the
-  tank turns hungry, or the page opens on a hungry tank, comes a little sooner, never at
-  once.
+- **How often, and when.** At most six times a day, at least half an hour apart, between
+  6 pm and 9 pm household time: Jeremy's rule (2026-12-28), which replaced a first version
+  that spoke every 3 to 14 minutes all day. With the tank hungry throughout, that is a
+  line at 6:00, 6:30, 7:00, 7:30, 8:00 and 8:30. A tank that turns hungry at 7:47 speaks
+  then, and again at 8:17 and 8:47. A very hungry or starving tank follows the same rule
+  with the urgent lines.
+- **The window is set in Parent setup**, under Settings, "When the fish say they are
+  hungry": from, until, lines a day (0 switches them off) and minutes between lines. The
+  Worker keeps the four values in `app_settings` (`worker/src/hungryLineSettings.ts`) and
+  sends them with every tank poll as `hungry_lines`, in the same read as the cat paw
+  booking, so a change reaches an open tank within half a minute.
+- **The count is kept by each screen**, in its browser (`tank.hungry-lines.v1`), so a
+  reload does not start the day again. Two screens open in the same room would each say
+  up to six; the tank is meant to be one communal screen.
 - **Who.** They take turns round the tank, starting with a random one, and only a
   character that is in the tank speaks: Benny, Pufferfish, the crab and the jellyfish
   when that creature is there, Gus while he is crossing or has arrived, Sheldon always.
-- **Never at night.** Once the tank is drowsy or asleep (`nightMode.ts`), nobody speaks.
+- **The window is the only quiet-hours rule.** The first version stayed silent once the
+  tank was drowsy or asleep (`nightMode.ts`), but in winter night mode starts before 7 pm,
+  inside the window Jeremy asked for, so that rule was dropped: a sleepy fish can still
+  say it is hungry.
 - **A caption** shows who is speaking and the words for six seconds, in the tank's usual
   notice, unless another notice is already up. A tank event that starts while it is
   showing (a submarine, say) takes the notice over.
@@ -117,9 +130,10 @@ sigh ("Ohh", "Mm") or one near-miss ("counted" as "countered"). **Nobody has lis
 these clips yet**; a transcription model has. Gus is slow by design and his lines run
 six to ten seconds.
 
-In a desktop browser with the tank previewed as starving, the first line came 104 seconds
-after the page opened: Gus, fetched at that moment through the shared player, with his
-caption.
+In a desktop browser with the window set to include the moment, a hungry tank spoke 13
+seconds after the page opened (Gus, fetched then through the shared player, with his
+caption); a reload inside the half hour said nothing; with the gap over, the next
+character spoke; and with the day's allowance used up, nothing more was said.
 
 To change a line: edit `hungryLines.ts`, re-record it with `--redo`, level-match, and run
 the tests (they check there is a clip on disk for every line). To hear the crying again,
