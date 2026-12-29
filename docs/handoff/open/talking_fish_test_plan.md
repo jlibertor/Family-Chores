@@ -261,7 +261,9 @@ Jeremy, the next morning: still silent; then "it just works spontaneously"; then
 
 **Checked.** Unit tests (attention through a look away, two short looks not adding up, talking while looking away, time spent answering, the mark's letter and pictures, the returning character). In the local tank in full screen, with a pretend camera that can be turned away and a pretend microphone, and real OpenAI calls: the mark showed and was the top element in its corner; five seconds out of view left the letter faint, the microphone open and the same character at the glass; eleven seconds ended the visit at eight; a sentence begun three seconds into a look away was heard and answered, with sound measured at the output, and the mark went microphone, pulsing microphone, dots, speaker, microphone.
 
-**Not checked.** The kitchen tablet. Whether 8 and 6 seconds are the right lengths for a real kitchen: longer holds mean more answers to things not said to the tank.
+**Tried by Jeremy (2026-12-29).** After a reload he reported "Holds on now": a look away no longer interrupts the conversation.
+
+**Not checked.** Jeremy has not said whether the mark shows above the full-screen tank on the kitchen tablet, or whether he reads its letter and pictures easily. Whether 8 and 6 seconds are the right lengths for a real kitchen over several days: longer holds mean more answers to things not said to the tank.
 
 ### The open house (2026-12-28)
 
