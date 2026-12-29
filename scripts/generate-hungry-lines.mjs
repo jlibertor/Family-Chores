@@ -1,7 +1,9 @@
 #!/usr/bin/env node
-// Records the hungry tank's spoken lines in each character's voice.
+// Records the tank's spoken lines in each character's voice: what a hungry
+// tank says, and the hello the talking tank gives a guest.
 //
-// The lines live in frontend/src/components/aquarium/hungryLines.ts and the
+// The lines live in frontend/src/components/aquarium/hungryLines.ts (and
+// tankHellos.ts) and the
 // voices in frontend/src/components/fishtalk/fishVoices.ts (each character's
 // OpenAI voice, its written direction, and the speed-and-pitch lift the lab
 // plays it with). This asks the talking fish lab's own `speak` route for
@@ -19,9 +21,11 @@
 //   LAB_API_BASE   the Worker, default http://127.0.0.1:8787
 //   LAB_PIN        its parent PIN (never printed)
 //   --out <dir>    where the takes go, default tmp/hungry-lines (git-ignored)
+//   --set s        which lines: hungry, hello, or all (the default)
 //   --only a,b     only these characters, e.g. --only gus,crab
-//   --redo a:t:n   only these lines, e.g. --redo benny:urgent:2,crab:hungry:1
-//                  (character:tier:number); the other takes are left as they are
+//   --redo a:t:n   only these lines, e.g. --redo benny:urgent:2,crab:hello:1
+//                  (character:tier:number, where a hello's tier is "hello");
+//                  the other takes are left as they are
 //   --tries <n>    attempts per line, default 4. The clearest attempt is kept.
 
 import { execFileSync } from 'node:child_process'
@@ -32,6 +36,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const load = (path) => import(pathToFileURL(join(root, path)).href)
 const { hungryLines, hungryLineCue, hungryTiers, talkerIds, talkerNames } = await load('frontend/src/components/aquarium/hungryLines.ts')
+const { guestHellos, helloCue } = await load('frontend/src/components/aquarium/tankHellos.ts')
 const { defaultVoiceSettings } = await load('frontend/src/components/fishtalk/fishVoices.ts')
 
 const argument = (name, fallback) => {
@@ -39,6 +44,7 @@ const argument = (name, fallback) => {
   return at >= 0 && process.argv[at + 1] ? process.argv[at + 1] : fallback
 }
 const out = resolve(root, argument('--out', 'tmp/hungry-lines'))
+const set = argument('--set', 'all')
 const only = argument('--only', '')
 const redo = argument('--redo', '')
   .split(',')
@@ -106,15 +112,21 @@ let spent = 0
 let made = 0
 const unclear = []
 
+/** Every cue to record for a character: its name in --redo, the cue's folder, and the lines. */
+const cuesFor = (talker) => [
+  ...(set === 'hello' ? [] : hungryTiers.map((tier) => ({ tier, cue: hungryLineCue(talker, tier), lines: hungryLines[talker][tier] }))),
+  ...(set === 'hungry' ? [] : [{ tier: 'hello', cue: helloCue(talker), lines: guestHellos[talker] }]),
+]
+
 for (const talker of talkers) {
   const { voice, style, rate } = defaultVoiceSettings[talker].openai
-  for (const tier of hungryTiers) {
-    const folder = join(out, hungryLineCue(talker, tier))
+  for (const { tier, cue, lines } of cuesFor(talker)) {
+    const folder = join(out, cue)
     // A full run starts each cue's folder afresh; a redo touches only the lines it names.
     if (redo.length === 0) rmSync(folder, { recursive: true, force: true })
     mkdirSync(folder, { recursive: true })
 
-    for (const [index, line] of hungryLines[talker][tier].entries()) {
+    for (const [index, line] of lines.entries()) {
       if (redo.length > 0 && !redo.includes(`${talker}:${tier}:${index + 1}`)) continue
       const take = join(folder, `${index + 1}.wav`)
       const attemptFile = join(folder, `attempt-${index + 1}.wav`)

@@ -12,9 +12,11 @@
 // the only part that touches `Audio`.
 
 import { hungryLineCue, hungryLines, hungryTiers, talkerIds, talkerNames, type HungryLineCueId } from './hungryLines.ts'
+import { guestHellos, helloCue, type HelloCueId } from './tankHellos.ts'
 
 export type TankCueId =
   | HungryLineCueId
+  | HelloCueId
   | 'tank-bubble'
   | 'phone-buzz'
   | 'feed-splash'
@@ -76,6 +78,16 @@ const hungryLineCues: TankCue[] = talkerIds.flatMap((talker) =>
   })),
 )
 
+/** The talking tank's recorded hello for someone it does not recognise (tankHellos.ts): a cue for each character. */
+const helloCues: TankCue[] = talkerIds.map((talker) => ({
+  id: helloCue(talker),
+  label: `${talkerNames[talker]}: hello`,
+  when: 'Talking tank: a guest it does not recognise lingers',
+  files: takes(helloCue(talker), guestHellos[talker].length),
+  volume: 0.42,
+  lazy: true,
+}))
+
 export const tankCues: readonly TankCue[] = [
   { id: 'tank-bubble', label: 'Tank bubbles', when: 'Ambient, every few minutes', files: takes('aquarium-tank-bubble', 4), volume: 0.11 },
   { id: 'phone-buzz', label: 'Phone buzz', when: 'A text from Benny arrives', files: ['cell-phone-buzzing.mp3'], volume: 0.34 },
@@ -101,6 +113,7 @@ export const tankCues: readonly TankCue[] = [
   { id: 'hatch-debut', label: 'Newborn peep', when: 'Hatch ceremony: the newborn rises', files: takes('hatch-debut', 4), volume: 0.5 },
   { id: 'rave-cheer', label: 'Rave cheer', when: 'The disco ball lights up', files: takes('rave-cheer', 4), volume: 0.45 },
   ...hungryLineCues,
+  ...helloCues,
 ]
 
 const cuesById = new Map<TankCueId, TankCue>(tankCues.map((cue) => [cue.id, cue]))

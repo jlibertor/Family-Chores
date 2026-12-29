@@ -22,6 +22,7 @@ import {
   talkerIds,
   talkerNames,
 } from '../src/components/aquarium/hungryLines.ts'
+import { guestHellos, helloCaption, helloCue } from '../src/components/aquarium/tankHellos.ts'
 import { fishIds, fishNames } from '../src/components/fishtalk/fishVoices.ts'
 import { eagerTankSources, tankCue, tankCueSources, tankCues } from '../src/components/aquarium/tankSounds.ts'
 import { hungryTankCries } from '../src/components/aquarium/tankMood.ts'
@@ -76,7 +77,32 @@ test('each cue is one character and tier, with a clip on disk for every line', (
       })
     }
   }
-  assert.equal(tankCues.filter((cue) => cue.lazy).length, 12)
+  // Twelve hungry cues and the six hello cues.
+  assert.equal(tankCues.filter((cue) => cue.lazy).length, 18)
+})
+
+test("each character has two short hellos for a guest, recorded, with the speaker's name on the caption", () => {
+  const all = []
+  for (const talker of talkerIds) {
+    const lines = guestHellos[talker]
+    assert.equal(lines.length, 2, talker)
+    const cue = tankCue(helloCue(talker))
+    assert.equal(cue.id, `voice-${talker}-hello`)
+    assert.equal(cue.lazy, true)
+    assert.equal(cue.files.length, 2)
+    lines.forEach((line, index) => {
+      assert.ok(line.length >= 12 && line.length <= 45, line)
+      assert.match(line, /hello|welcome|good day/i, `${line} should plainly be a greeting`)
+      // A guest is nobody the tank knows: no names, nothing personal, and no asking for chores.
+      assert.doesNotMatch(line, /chore|hungry|feed/i, line)
+      assert.equal(helloCaption(talker, index), `${talkerNames[talker]}: “${line}”`)
+      const size = fs.statSync(path.join(soundsDir, cue.files[index])).size
+      assert.ok(size > 8_000 && size < 400_000, `${cue.files[index]} is ${size} bytes`)
+      all.push(line)
+    })
+    assert.equal(helloCaption(talker, 2), null)
+  }
+  assert.equal(new Set(all).size, 12)
 })
 
 test('spoken lines are fetched when played, not warmed up with everything else on the first touch', () => {

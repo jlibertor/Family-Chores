@@ -21,7 +21,9 @@
         "--port",
         "8787",
         "--var",
-        "PARENT_PIN:24681357"
+        "PARENT_PIN:24681357",
+        "--var",
+        "FISH_TALK_DAILY_LIMIT:2000"
       ],
       "port": 8787
     },
@@ -37,7 +39,9 @@
         "--port",
         "8787",
         "--var",
-        "PARENT_PIN:24681357"
+        "PARENT_PIN:24681357",
+        "--var",
+        "FISH_TALK_DAILY_LIMIT:2000"
       ],
       "port": 8787
     },
