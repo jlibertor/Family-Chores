@@ -32,7 +32,8 @@ import { tabletSpeech } from './voicePlayer'
 type BlindRound = { listener: string; order: FishId[]; index: number; played: boolean }
 
 export function VoicesSection({ lab }: { lab: LabShared }) {
-  const { player, voices, setVoices, status, updateLog, people, onStopAll } = lab
+  // The adults: only they stand as listeners and rate the voices.
+  const { player, voices, setVoices, status, updateLog, listeners: people, onStopAll } = lab
   const [line, setLine] = useState(auditionLine)
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState('')

@@ -146,6 +146,8 @@ export function createLabApi(apiBaseUrl: string, pin: string) {
         text: string
         history: readonly Turn[]
         bystanders: boolean
+        /** True when the speaker is a child, so the character is told. */
+        child?: boolean
         provider?: ReplyProviderId
       },
       signal?: AbortSignal,
@@ -163,6 +165,7 @@ export function createLabApi(apiBaseUrl: string, pin: string) {
         text: string
         history: readonly Turn[]
         bystanders: boolean
+        child?: boolean
         spoken: { voice: string; style: string }
       },
       signal?: AbortSignal,

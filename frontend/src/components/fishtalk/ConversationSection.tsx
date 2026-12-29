@@ -50,7 +50,7 @@ type Line = {
 const seconds = (ms: number | null) => (ms === null ? 'n/a' : `${(ms / 1000).toFixed(1)} s`)
 
 export function ConversationSection({ lab }: { lab: LabShared }) {
-  const { api, player, people, status, updateLog, recognition, noteSent, setMicOn, onStopAll } = lab
+  const { api, player, people, listeners, status, updateLog, recognition, noteSent, setMicOn, onStopAll } = lab
   const [fish, setFish] = useState<FishId>('benny')
   const [manual, setManual] = useState<string | null>(people[0] ?? null)
   const [useRecognized, setUseRecognized] = useState(false)
@@ -238,6 +238,7 @@ export function ConversationSection({ lab }: { lab: LabShared }) {
                 text: heard,
                 history,
                 bystanders: choice.memoryPaused,
+                child: lab.isChild(choice.speaker),
                 spoken: { voice: settings.openai.voice, style: settings.openai.style },
               },
               signal,
@@ -299,7 +300,15 @@ export function ConversationSection({ lab }: { lab: LabShared }) {
       noteSent('what was said to the reply model')
       const beganReply = performance.now()
       const answer = await api.reply(
-        { fish: turnFish, speaker: choice.speaker, text: heard, history, bystanders: choice.memoryPaused, provider: activeProvider },
+        {
+          fish: turnFish,
+          speaker: choice.speaker,
+          text: heard,
+          history,
+          bystanders: choice.memoryPaused,
+          child: lab.isChild(choice.speaker),
+          provider: activeProvider,
+        },
         abort.signal,
       )
       const replyDoneAt = performance.now()
@@ -395,7 +404,7 @@ export function ConversationSection({ lab }: { lab: LabShared }) {
     }
   }
 
-  /** Hands-free: Benny says hello to an enrolled adult who has lingered. */
+  /** Hands-free: Benny says hello to an enrolled person who has lingered. */
   const greet = async (name: string) => {
     const turn = (turnRef.current += 1)
     const abort = new AbortController()
@@ -827,7 +836,7 @@ export function ConversationSection({ lab }: { lab: LabShared }) {
 
       <section className="panel">
         <h2>How was it?</h2>
-        {people.map((name) => {
+        {listeners.map((name) => {
           const rating = lab.log.chat[name] ?? { distinct: null, again: null }
           const set = (change: Partial<typeof rating>) =>
             updateLog((log) => ({ ...log, chat: { ...log.chat, [name]: { ...(log.chat[name] ?? { distinct: null, again: null }), ...change } } }))

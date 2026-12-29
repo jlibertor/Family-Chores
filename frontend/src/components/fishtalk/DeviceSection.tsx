@@ -6,6 +6,7 @@ import { androidLightSensorType, describeLux } from './deviceInfo.ts'
 import { cloudVoiceRequest, describeVoice, fishNames } from './fishVoices.ts'
 import { errorText, isAbort, type LabShared } from './labShared'
 import { describeMediaError, microphoneSupported, unblockAdviceHere } from './micRecorder'
+import type { PersonKind } from './participants'
 import {
   heardPassScore,
   heardScore,
@@ -109,6 +110,11 @@ export function DeviceSection({ lab }: { lab: LabShared }) {
   })
   const [steps, setSteps] = useState<SelfTestStep[]>(selfTestSteps)
   const light = useLightSensor()
+  const family = lab.participants.filter((person) => !person.added)
+  const added = lab.participants.filter((person) => person.added)
+  const [newName, setNewName] = useState('')
+  const [newKind, setNewKind] = useState<PersonKind>('adult')
+  const [addProblem, setAddProblem] = useState('')
   const speech = tabletSpeech()
   const { api, player, status, updateLog, noteSent, onStopAll } = lab
 
@@ -380,22 +386,68 @@ export function DeviceSection({ lab }: { lab: LabShared }) {
       <section className="panel">
         <h2>Who is taking part</h2>
         <p className="ft-muted">
-          The adults in the household. If the chore list calls someone "Dad", put the name the fish should use here. Set this
-          before enrolling faces or scoring anything: the lab files its results under these names.
+          Everyone in Family members, and anyone else you add below. Each can be enrolled on the Recognition tab and chosen as
+          the speaker. If the chore list calls someone "Dad", put the name the fish should use here. Set this before enrolling
+          faces or scoring anything: the lab files its results under these names.
         </p>
-        {lab.adults.length === 0 && <p className="ft-error">Nobody is marked as an adult in Family members.</p>}
-        {lab.adults.map((adult) => (
-          <label key={adult.id}>
-            {adult.householdName}
+        {family.length === 0 && <p className="ft-error">Nobody is listed in Family members.</p>}
+        {family.map((person) => (
+          <label key={person.key}>
+            {person.householdName} <small>({person.kind})</small>
             <input
               type="text"
               maxLength={40}
-              placeholder={adult.householdName}
-              defaultValue={adult.labName === adult.householdName ? '' : adult.labName}
-              onBlur={(event) => lab.renameAdult(adult.id, event.target.value)}
+              placeholder={person.householdName}
+              defaultValue={person.labName === person.householdName ? '' : person.labName}
+              onBlur={(event) => lab.renameMember(person.key, event.target.value)}
             />
           </label>
         ))}
+
+        <h3>Someone else</h3>
+        <p className="ft-muted">
+          A grandparent, a sitter, a friend: anyone not on the chore list. Kept on this device only. Only adults are asked to
+          rate the voices; the fish are told when they are talking to a child.
+        </p>
+        {added.length > 0 && (
+          <ul className="ft-list">
+            {added.map((person) => (
+              <li key={person.key} className="ft-profile">
+                <strong>{person.labName}</strong>
+                <span>{person.kind}</span>
+                <button type="button" className="ft-small" onClick={() => lab.removePerson(person.labName)}>
+                  Remove {person.labName}, and their face profile
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+        <form
+          className="ft-row"
+          onSubmit={(event) => {
+            event.preventDefault()
+            const problem = lab.addPerson(newName, newKind)
+            setAddProblem(problem ?? '')
+            if (!problem) setNewName('')
+          }}
+        >
+          <input
+            className="ft-typed"
+            type="text"
+            maxLength={40}
+            placeholder="Name the fish should use"
+            value={newName}
+            onChange={(event) => setNewName(event.target.value)}
+          />
+          <select value={newKind} onChange={(event) => setNewKind(event.target.value as PersonKind)} aria-label="Adult or child">
+            <option value="adult">adult</option>
+            <option value="child">child</option>
+          </select>
+          <button type="submit" className="secondary-action" disabled={!newName.trim()}>
+            Add
+          </button>
+        </form>
+        {addProblem && <p className="ft-error">{addProblem}</p>}
       </section>
 
       <section className="panel">

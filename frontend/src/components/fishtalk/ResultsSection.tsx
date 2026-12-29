@@ -54,7 +54,8 @@ function Checks({ checks }: { checks: readonly TargetCheck[] }) {
 }
 
 export function ResultsSection({ lab, save, onSaveNow }: { lab: LabShared; save: SaveState; onSaveNow: () => void }) {
-  const { log, updateLog, people, status, api } = lab
+  // The scorecard is the adults' verdict, so it is read against them only.
+  const { log, updateLog, listeners: people, status, api } = lab
   const [copied, setCopied] = useState('')
   const [remote, setRemote] = useState<SavedResults | null | 'none'>(null)
   const [remoteError, setRemoteError] = useState('')

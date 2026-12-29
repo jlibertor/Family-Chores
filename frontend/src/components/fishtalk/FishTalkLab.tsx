@@ -17,6 +17,16 @@ import { errorText, readStored, storageKeys, writeStored, type LabShared } from 
 import { RecognitionSection } from './RecognitionSection'
 import { ResultsSection, type SaveState } from './ResultsSection'
 import { buildSummary, parseTrialLog, utcDay, type TrialLog } from './trialLog.ts'
+import {
+  addExtraPerson,
+  buildParticipants,
+  isChildName,
+  listenerNames,
+  parseExtraPeople,
+  removeExtraPerson,
+  type ExtraPerson,
+  type PersonKind,
+} from './participants.ts'
 import { useRecognition } from './useRecognition'
 import { VoicePlayer, fullyBridge } from './voicePlayer'
 import { VoicesSection } from './VoicesSection'
@@ -127,26 +137,32 @@ export default function FishTalkLab({
     refreshStatus()
   }, [refreshStatus])
 
-  const adults = useMemo(
-    () =>
-      members
-        .filter((member) => member.member_type === 'adult' && member.active === 1)
-        .map((member) => ({
-          id: member.id,
-          householdName: member.display_name,
-          labName: names[String(member.id)]?.trim() || member.display_name,
-        })),
-    [members, names],
-  )
-  const people = useMemo(() => [...new Set(adults.map((adult) => adult.labName))], [adults])
+  // Everyone who can take part: family members of any age, and people added on this device.
+  const [extras, setExtras] = useState<ExtraPerson[]>(() => parseExtraPeople(readStored(storageKeys.extraPeople)))
+  const participants = useMemo(() => buildParticipants(members, names, extras), [members, names, extras])
+  const people = useMemo(() => participants.map((person) => person.labName), [participants])
+  const listeners = useMemo(() => listenerNames(participants), [participants])
+  const isChild = useCallback((name: string | null) => isChildName(participants, name), [participants])
 
-  const renameAdult = useCallback((id: number, labName: string) => {
+  const renameMember = useCallback((key: string, labName: string) => {
+    if (!key.startsWith('m')) return
     setNames((current) => {
-      const next = { ...current, [String(id)]: labName.slice(0, 40) }
+      const next = { ...current, [key.slice(1)]: labName.slice(0, 40) }
       writeStored(storageKeys.names, next)
       return next
     })
   }, [])
+
+  const addPerson = useCallback(
+    (name: string, kind: PersonKind) => {
+      const added = addExtraPerson(extras, name, kind, people)
+      if (!added.ok) return added.error
+      setExtras(added.extras)
+      writeStored(storageKeys.extraPeople, added.extras)
+      return null
+    },
+    [extras, people],
+  )
 
   const host = useMemo(
     () =>
@@ -168,13 +184,13 @@ export default function FishTalkLab({
       api
         .saveResults({
           log: current,
-          summary: buildSummary(current, { listeners: people, host: host.host, model, today: utcDay(Date.now()) }),
+          summary: buildSummary(current, { listeners, host: host.host, model, today: utcDay(Date.now()) }),
           host: host.host,
         })
         .then((saved) => setSave({ state: 'saved', at: saved.savedAt, error: '' }))
         .catch((error: unknown) => setSave({ state: 'failed', at: null, error: errorText(error) }))
     },
-    [api, host.host, model, people],
+    [api, host.host, model, listeners],
   )
 
   useEffect(() => {
@@ -212,6 +228,20 @@ export default function FishTalkLab({
     }
   }, [])
 
+  // Removing someone added here deletes their face profile too: nothing of theirs is left on the tablet.
+  const forgetProfile = recognition.forgetProfile
+  const removePerson = useCallback(
+    (name: string) => {
+      forgetProfile(name)
+      setExtras((current) => {
+        const next = removeExtraPerson(current, name)
+        writeStored(storageKeys.extraPeople, next)
+        return next
+      })
+    },
+    [forgetProfile],
+  )
+
   const stopRecognition = recognition.stop
   const stopAll = useCallback(() => {
     for (const stop of stoppers.current) stop()
@@ -226,8 +256,12 @@ export default function FishTalkLab({
     status,
     refreshStatus,
     people,
-    adults,
-    renameAdult,
+    listeners,
+    participants,
+    renameMember,
+    addPerson,
+    removePerson,
+    isChild,
     host,
     player,
     voices,

@@ -140,12 +140,12 @@ export function RecognitionSection({ lab, previewRef }: { lab: LabShared; previe
       </section>
 
       <section className="panel">
-        <h2>Enrolled adults</h2>
+        <h2>Enrolled people</h2>
         <p className="ft-muted">
           Enrolling keeps six sets of numbers that describe a face, on this tablet only, for up to 30 days. No picture is kept.
-          Only adults are offered.
+          Anyone listed under "Who is taking part" on the Tablet tab can be enrolled, children and visitors included.
         </p>
-        {people.length === 0 && <p className="ft-error">Mark at least one family member as an adult to enroll anyone.</p>}
+        {people.length === 0 && <p className="ft-error">Nobody is listed yet. Add people under "Who is taking part" on the Tablet tab.</p>}
         <ul className="ft-list">
           {people.map((name) => {
             const profile = profiles.find((entry) => entry.name === name)
@@ -187,13 +187,21 @@ export function RecognitionSection({ lab, previewRef }: { lab: LabShared; previe
             <h3>Enrolling {enrollment.name}</h3>
             {!enrollment.agreed ? (
               <>
-                <p>
-                  {enrollment.name}, this stores numbers describing your face on this tablet so the lab can test whether it
-                  recognises you. You can delete them at any time with Forget profile.
-                </p>
+                {lab.isChild(enrollment.name) ? (
+                  <p>
+                    {enrollment.name} is a child, so this is a parent&rsquo;s decision. It stores numbers describing
+                    {' '}{enrollment.name}&rsquo;s face on this tablet so the fish can recognise them. No picture is kept, nothing
+                    leaves the tablet, and Forget profile deletes it at any time.
+                  </p>
+                ) : (
+                  <p>
+                    {enrollment.name}, this stores numbers describing your face on this tablet so the lab can test whether it
+                    recognises you. You can delete them at any time with Forget profile.
+                  </p>
+                )}
                 <div className="ft-row">
                   <button type="button" className="primary-action ft-big" onClick={() => setEnrollment({ ...enrollment, agreed: true })}>
-                    I am {enrollment.name} and I agree
+                    {lab.isChild(enrollment.name) ? `I am ${enrollment.name}'s parent and I agree` : `I am ${enrollment.name} and I agree`}
                   </button>
                   <button type="button" className="secondary-action" onClick={() => setEnrollment(null)}>
                     Cancel
