@@ -14,6 +14,7 @@ import {
   hungryLines,
   hungryTier,
   hungryTiers,
+  movingTalkers,
   nextHungryTalker,
   noteHungryLine,
   parseHungryLineLog,
@@ -21,6 +22,7 @@ import {
   readHungryLineSchedule,
   talkerIds,
   talkerNames,
+  talkerSpeciesId,
 } from '../src/components/aquarium/hungryLines.ts'
 import { guestHellos, helloCaption, helloCue } from '../src/components/aquarium/tankHellos.ts'
 import { fishIds, fishNames } from '../src/components/fishtalk/fishVoices.ts'
@@ -263,4 +265,14 @@ test('with nobody having spoken yet, chance picks who starts', () => {
   assert.equal(nextHungryTalker(['crab'], null, 0.7), 'crab')
   const starts = new Set(Array.from({ length: 60 }, (_, index) => nextHungryTalker(everyone, null, index / 60)))
   assert.equal(starts.size, 6)
+})
+
+test('four of the characters are creatures that can come to the middle; Gus and Sheldon are not', () => {
+  assert.equal(talkerSpeciesId('benny'), 'benny-fish')
+  assert.equal(talkerSpeciesId('jellyfish'), 'happy-jellyfish')
+  assert.equal(talkerSpeciesId('gus'), null)
+  assert.equal(talkerSpeciesId('sheldon'), null)
+  assert.deepEqual(movingTalkers(['clownfish', 'crab', 'danio', 'benny-fish', 'benny-fish']), ['benny', 'crab'])
+  assert.deepEqual(movingTalkers(['pufferfish', 'happy-jellyfish', 'crab', 'benny-fish']), ['benny', 'pufferfish', 'crab', 'jellyfish'])
+  assert.deepEqual(movingTalkers(['clownfish', 'danio']), [])
 })

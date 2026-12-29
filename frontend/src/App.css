@@ -1069,6 +1069,29 @@ button:focus-visible {
   animation: aquarium-hook-catch 260ms ease-in-out infinite alternate;
 }
 
+/* Whoever is talking comes to the front (tankStage.ts). The size and the
+   wobble are set per frame; this only puts it in front of the others. */
+.aquarium-creature.on-stage {
+  z-index: 6;
+}
+
+/* Gus and Sheldon do not swim, so they talk from where they are: a nod while
+   the voice plays. */
+.aquarium-turtle.voicing:not(.hiding) .turtle-head,
+.aquarium-sheldon.voicing .sheldon-head {
+  animation: tank-voicing-nod 440ms ease-in-out infinite;
+}
+
+@keyframes tank-voicing-nod {
+  0%,
+  100% {
+    transform: rotate(0deg);
+  }
+  50% {
+    transform: rotate(-8deg);
+  }
+}
+
 .aquarium-creature.hook-caught {
   z-index: 7;
   filter:

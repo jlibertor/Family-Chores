@@ -6,6 +6,10 @@
 // middle on their way somewhere else. On average about half of them are out of
 // view at any moment, which is the whole point.
 //
+// Since 2026-12-28 they no longer wander it at random: tankCast.ts keeps a few
+// in view and the rest in the wings, and danioSchool.ts moves the danios as a
+// school. This module is still the geometry of the wide water.
+//
 // Only roaming is wider. Everything anchored to the scene stays where the
 // family can see it: plants and eggs, the clams parked on the sand, the crab
 // and lobster on the visible floor, and every event — mermaid, conga, chest,

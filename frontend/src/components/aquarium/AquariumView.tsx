@@ -33,6 +33,7 @@ import {
   parseHungryLineLog,
   presentTalkers,
   readHungryLineSchedule,
+  talkerSpeciesId,
   type HungryLineLog,
   type HungryLineSchedule,
   type TalkerId,
@@ -189,7 +190,21 @@ import {
 } from './turtleCrossing'
 import { DiverArt, SubmarineArt } from './SubmarineArt'
 import { EggWatchCard } from './EggWatchCard'
-import { pickRoamX, visibleRange } from './wideTank'
+import { pickRoamX, tankOverhang, visibleRange } from './wideTank'
+import { castPlace, createCast, floorCast, stepCast, swimmerCast, wingRange, type CastMember, type CastPlace } from './tankCast.ts'
+import { createSchool, schoolSlot, slotChaseSpeed, stepSchool, type School, type SchoolWater } from './danioSchool.ts'
+import {
+  backAwayTarget,
+  crowdsStage,
+  stageApproachSpeed,
+  stageClearance,
+  stageGrow,
+  stagePresence,
+  stageRetreatSpeed,
+  stageSpot,
+  tankStage,
+  type Point,
+} from './tankStage.ts'
 import { advancePleco, createPlecoState, getPlecoPose, loadPlecoState, savePlecoState, type PlecoState } from './pleco.ts'
 import { TankPlants, type TankPlantsHandle } from './TankPlants.tsx'
 import { eventClock, pinGraceMs } from './eventClock.ts'
@@ -391,6 +406,10 @@ type Swimmer = {
   pauseUntil: number
   moodBoostUntil: number
   bobOffset: number
+  /** Where the cast last sent it (tankCast.ts), so a change of place is noticed. */
+  cast: CastPlace | null
+  /** 0 to 1: how far "at the front" it is drawn while it has the stage (tankStage.ts). Eased, so it never snaps. */
+  stage: number
 }
 
 type FeedingFrenzy = {
@@ -883,6 +902,12 @@ const plecoStorage: Pick<Storage, 'getItem' | 'setItem'> | null = (() => {
 // Bottom dwellers walk the sandy floor instead of swimming the open water.
 function isBottomDweller(speciesId: string) {
   return speciesId === 'crab' || speciesId === 'lobster'
+}
+
+// The open-water swimmers that take turns in view (tankCast.ts). The danios
+// are not among them: they move as a school (danioSchool.ts).
+function isCastSwimmer(speciesId: string) {
+  return !isBottomDweller(speciesId) && speciesId !== 'clam' && speciesId !== 'pleco' && speciesId !== 'danio'
 }
 
 function getCreatureCruiseSpeed(speciesId: string) {
@@ -1525,6 +1550,11 @@ function AquariumScene({
   const nightPhase: NightPhase = nightOverride ?? skyPhase
   const nightPhaseRef = useRef<NightPhase>(nightPhase)
   const wakeUntilRef = useRef(new Map<number, number>())
+  // Who is in view and who is in the wings (tankCast.ts), and the danio
+  // school's roaming point (danioSchool.ts).
+  const swimmerCastRef = useRef(createCast())
+  const floorCastRef = useRef(createCast())
+  const schoolRef = useRef<School | null>(null)
   const tankInteractionWasActiveRef = useRef(false)
   const tankPointerStartRef = useRef<TankPointerStart | null>(null)
   const frameRef = useRef<number | null>(null)
@@ -1759,6 +1789,8 @@ function AquariumScene({
       lastHungryTalkerRef.current = talker
       const take = playTankCue(hungryLineCue(talker, tier))
       if (take === null) return
+      // Whoever says it comes to the middle to say it (tankStage.ts).
+      tankStage.take(talker, { speakMs: 5_000, holdMs: 2_500 }, now)
 
       const said = noteHungryLine(log, clock, now)
       hungryLineLogRef.current = said
@@ -3176,13 +3208,41 @@ function AquariumScene({
       if (!activeIds.has(id)) swimmersRef.current.delete(id)
     }
 
+    // Who is in view and who waits in the wings (tankCast.ts). Placed before
+    // anyone is drawn, so a fresh tank opens with a few fish and not a crowd.
+    const swimmerCastIds = creatures.filter((creature) => isCastSwimmer(creature.species_id)).map((creature) => creature.id)
+    const floorCastIds = creatures.filter((creature) => isBottomDweller(creature.species_id)).map((creature) => creature.id)
+    const castStartedAt = performance.now()
+    stepCast(swimmerCastRef.current, swimmerCastIds, castStartedAt, swimmerCast)
+    stepCast(floorCastRef.current, floorCastIds, castStartedAt, floorCast)
+    const castMember = (id: number) => castPlace(swimmerCastRef.current, id) ?? castPlace(floorCastRef.current, id)
+
+    // The danios share one roaming point and keep a slot each (danioSchool.ts).
+    const danios = creatures.filter((creature) => creature.species_id === 'danio')
+    const danioSlots = new Map(danios.map((creature, index) => [creature.id, index]))
+    const danioSize = danios.length > 0 ? getCreatureSize(danios[0], size.width) : 0
+    const schoolWater: SchoolWater = { width: size.width, height: size.height, spriteSize: danioSize, overhang: tankOverhang }
+    const schoolIsNew = danios.length > 0 && schoolRef.current === null
+    if (schoolIsNew) schoolRef.current = createSchool(schoolWater)
+    if (danios.length === 0) schoolRef.current = null
+
     for (const creature of creatures) {
       if (swimmersRef.current.has(creature.id)) continue
 
       const spriteSize = getCreatureSize(creature, size.width)
-      // Spawn inside the glass (a newborn must be seen arriving); roam anywhere after.
-      const start = pickCreatureTarget(creature, size.width, size.height, spriteSize, { visibleOnly: true })
-      const target = pickCreatureTarget(creature, size.width, size.height, spriteSize)
+      const member = castMember(creature.id)
+      const danioSlot = danioSlots.get(creature.id)
+      // Spawn inside the glass (a newborn must be seen arriving). The ones the
+      // cast starts in the wings are already out there, and a new school
+      // starts together.
+      const start = schoolIsNew && schoolRef.current && danioSlot !== undefined
+        ? schoolSlot(schoolRef.current, danioSlot, danios.length, castStartedAt, spriteSize)
+        : member?.place === 'out'
+          ? pickCastTarget(creature, member, size.width, size.height, spriteSize)
+          : pickCreatureTarget(creature, size.width, size.height, spriteSize, { visibleOnly: true })
+      const target = member
+        ? pickCastTarget(creature, member, size.width, size.height, spriteSize)
+        : pickCreatureTarget(creature, size.width, size.height, spriteSize, { visibleOnly: true })
       swimmersRef.current.set(creature.id, {
         id: creature.id,
         x: start.x,
@@ -3194,6 +3254,8 @@ function AquariumScene({
         pauseUntil: 0,
         moodBoostUntil: 0,
         bobOffset: randomBetween(0, Math.PI * 2),
+        cast: member?.place ?? null,
+        stage: 0,
       })
     }
 
@@ -3759,6 +3821,52 @@ function AquariumScene({
         smudgeNode.classList.toggle('fading', washerState !== null && washerState.fadingSmudgeId === smudgeId)
       }
 
+      // The cast (tankCast.ts): every so often one fish swims off and another
+      // swims in. Nobody comes or goes while the tank is asleep.
+      const tankAsleep = nightPhaseRef.current === 'asleep'
+      const nearerWing = (id: number): -1 | 1 => ((swimmersRef.current.get(id)?.x ?? 0) < size.width / 2 ? -1 : 1)
+      stepCast(swimmerCastRef.current, swimmerCastIds, time, swimmerCast, Math.random, { paused: tankAsleep, sideOf: nearerWing })
+      stepCast(floorCastRef.current, floorCastIds, time, floorCast, Math.random, { paused: tankAsleep, sideOf: nearerWing })
+
+      // The danio school's roaming point (danioSchool.ts). It rests at night.
+      const school = schoolRef.current
+      if (school && !tankAsleep) {
+        const drowsySchool = nightPhaseRef.current === 'drowsy'
+        stepSchool(school, delta, time, schoolWater, Math.random, {
+          speed: moodBehavior.cruiseSpeedMultiplier * (drowsySchool ? 0.4 : 1),
+          pause: drowsySchool ? 2.5 : 1,
+        })
+      }
+
+      // The stage (tankStage.ts): whoever is talking comes to the middle and
+      // the rest give them room. Gus and Sheldon do not swim, so they talk
+      // from where they are.
+      const stageCall = tankStage.current(wallClockTime)
+      const stageSpeaking = stageCall !== null && wallClockTime < stageCall.speakingUntil
+      let stageSpeakerId: number | null = null
+      let stagePoint: Point | null = null
+      if (stageCall) {
+        const species = talkerSpeciesId(stageCall.talker)
+        if (species) {
+          const speaker = creatures.find((creature) => creature.species_id === species && creature.growth_stage === 'adult')
+            ?? creatures.find((creature) => creature.species_id === species)
+          if (speaker) {
+            stageSpeakerId = speaker.id
+            stagePoint = stageSpot(size.width, size.height, getCreatureSize(speaker, size.width), isBottomDweller(species))
+            // A sleeping fish wakes to talk, and dozes off again afterwards.
+            if (nightPhaseRef.current !== 'day') {
+              wakeUntilRef.current.set(speaker.id, Math.max(wakeUntilRef.current.get(speaker.id) ?? 0, stageCall.until))
+            }
+          }
+        } else if (stageCall.talker === 'gus' && turtlePose.visible) {
+          stagePoint = { x: turtlePose.x, y: turtlePose.y - getTurtleSize(size.width) * 0.3 }
+        } else if (stageCall.talker === 'sheldon' && washerState && washerState.visible) {
+          stagePoint = { x: washerState.x * size.width, y: washerState.y * size.height }
+        }
+      }
+      turtleNode?.classList.toggle('voicing', stageSpeaking && stageCall?.talker === 'gus')
+      sheldonNode?.classList.toggle('voicing', stageSpeaking && stageCall?.talker === 'sheldon')
+
       for (const [index, creature] of creatures.entries()) {
         const swimmer = swimmersRef.current.get(creature.id)
         const sprite = spriteRefs.current.get(creature.id)
@@ -3844,6 +3952,27 @@ function AquariumScene({
           ? 'awake'
           : sleepLevel(nightPhaseRef.current, wallClockTime, wakeUntilRef.current.get(creature.id) ?? 0)
         let settledAsleep = false
+
+        // Sent in or out by the cast: set off at once, not after the current pause.
+        const member = castMember(creature.id)
+        if (member && swimmer.cast !== member.place) {
+          swimmer.cast = member.place
+          const next = pickCastTarget(creature, member, size.width, size.height, spriteSize)
+          swimmer.targetX = next.x
+          swimmer.targetY = next.y
+          swimmer.pauseUntil = 0
+        }
+        const danioSlot = school ? danioSlots.get(creature.id) : undefined
+        const onStage = stageSpeakerId === creature.id && stagePoint !== null
+        const clearance = stagePoint ? stageClearance(size.width, spriteSize) : 0
+        const swimHeights = { top: spriteSize * 0.9, bottom: Math.max(spriteSize * 0.9, size.height - spriteSize * 1.35) }
+        const stageBounds = { left: -size.width * tankOverhang, right: size.width * (1 + tankOverhang), ...swimHeights }
+        // A swimmer in the speaker's space drifts back out of it. (The danios
+        // flow round instead: their slots are moved, below.)
+        const stageRetreat = stagePoint && !onStage && canJoinFeeding && danioSlot === undefined && sleep !== 'asleep'
+          ? backAwayTarget(swimmer, stagePoint, clearance, stageBounds, swimmer.facing)
+          : null
+        let stageTarget = 0
         const isHookCaught = hookCaptureRef.current?.creature.id === creature.id && hookPosition.visible
         sprite.classList.toggle('hook-caught', isHookCaught)
 
@@ -4203,6 +4332,36 @@ function AquariumScene({
             swimmer.facing = dx >= 0 ? 1 : -1
           }
           swimmer.moodBoostUntil = time + 200
+        } else if (onStage && stagePoint) {
+          // It is talking, or being talked to: float to the middle and stay.
+          swimmer.targetX = stagePoint.x
+          swimmer.targetY = stagePoint.y
+          swimmer.pauseUntil = 0
+          const dx = stagePoint.x - swimmer.x
+          const dy = stagePoint.y - swimmer.y
+          const distance = Math.hypot(dx, dy)
+          if (distance > 1.5) {
+            const step = Math.min(distance, stageApproachSpeed(distance, size.width) * delta)
+            swimmer.x += (dx / distance) * step
+            swimmer.y += (dy / distance) * step
+            if (Math.abs(dx) > 6) swimmer.facing = dx >= 0 ? 1 : -1
+          }
+          stageTarget = stagePresence(distance, clearance)
+        } else if (stageRetreat && stagePoint) {
+          // Somebody else is talking: back away slowly, still facing them, and
+          // hang there a moment once clear.
+          swimmer.targetX = stageRetreat.x
+          swimmer.targetY = stageRetreat.y
+          swimmer.pauseUntil = time + randomBetween(1_200, 2_600)
+          const dx = stageRetreat.x - swimmer.x
+          const dy = stageRetreat.y - swimmer.y
+          const distance = Math.hypot(dx, dy)
+          if (distance > 1) {
+            const step = Math.min(distance, stageRetreatSpeed(swimmer.speed, Math.hypot(swimmer.x - stagePoint.x, swimmer.y - stagePoint.y), clearance) * delta)
+            swimmer.x += (dx / distance) * step
+            swimmer.y += (dy / distance) * step
+          }
+          if (Math.abs(stagePoint.x - swimmer.x) > 4) swimmer.facing = stagePoint.x >= swimmer.x ? 1 : -1
         } else if (pearlPosition && canJoinFeeding && index % 2 === 0 && sleep === 'awake') {
           // Gus's pearl: half the school circles it, nosing in and backing
           // off, until somebody taps it. The other half carries on.
@@ -4221,7 +4380,15 @@ function AquariumScene({
           }
         } else if (sleep === 'asleep') {
           // Night: drift to this fish's bed and doze there (nightMode.ts).
-          const bed = bedSpot(creature.id, size.width, size.height, spriteSize)
+          // The danios bed down together, and whoever the cast had in the
+          // wings at dusk sleeps out there.
+          const bed = danioSlot !== undefined
+            ? schoolSlot(bedSpot(danios[0].id, size.width, size.height, spriteSize), danioSlot, danios.length, 0, spriteSize)
+            : bedSpot(creature.id, size.width, size.height, spriteSize)
+          if (member?.place === 'out') {
+            const wing = wingRange(size.width, spriteSize, member.side, tankOverhang)
+            bed.x = member.side < 0 ? wing.right : wing.left
+          }
           swimmer.targetX = bed.x
           swimmer.targetY = bed.y
           swimmer.pauseUntil = 0
@@ -4235,13 +4402,48 @@ function AquariumScene({
             if (Math.abs(dx) > 8) swimmer.facing = dx >= 0 ? 1 : -1
           }
           settledAsleep = distance < 24
+        } else if (school && danioSlot !== undefined) {
+          // A danio: keep its place in the school. Where somebody is talking,
+          // the slot is moved out of their space, so the school flows round.
+          let slot = schoolSlot(school, danioSlot, danios.length, time, spriteSize)
+          if (stagePoint) slot = backAwayTarget(slot, stagePoint, clearance, stageBounds, school.facing) ?? slot
+          swimmer.targetX = slot.x
+          swimmer.targetY = slot.y
+          swimmer.pauseUntil = 0
+          const dx = slot.x - swimmer.x
+          const dy = slot.y - swimmer.y
+          const distance = Math.hypot(dx, dy)
+          if (distance > 0.5) {
+            const sleepy = sleep === 'drowsy' ? 0.5 : 1
+            const step = Math.min(distance, slotChaseSpeed(distance, school.speed * moodBehavior.cruiseSpeedMultiplier) * sleepy * delta)
+            swimmer.x += (dx / distance) * step
+            swimmer.y += (dy / distance) * step
+          }
+          // In formation it faces the way the school is heading; catching up, the way it is going.
+          swimmer.facing = distance > spriteSize * 0.5 && Math.abs(dx) > 2 ? (dx >= 0 ? 1 : -1) : school.facing
         } else if (time >= swimmer.pauseUntil) {
           const dx = swimmer.targetX - swimmer.x
           const dy = swimmer.targetY - swimmer.y
           const distance = Math.hypot(dx, dy)
 
           if (distance < 5) {
-            const next = pickCreatureTarget(creature, size.width, size.height, spriteSize)
+            const next = member
+              ? pickCastTarget(creature, member, size.width, size.height, spriteSize)
+              : pickCreatureTarget(creature, size.width, size.height, spriteSize, { visibleOnly: true })
+            if (stagePoint && canJoinFeeding) {
+              // Not into the speaker's space, and not across it either: stay on this side.
+              const side = swimmer.x >= stagePoint.x ? 1 : -1
+              for (let attempt = 0; attempt < 5 && (crowdsStage(next, stagePoint, clearance) || (next.x - stagePoint.x) * side < 0); attempt += 1) {
+                const again = member
+                  ? pickCastTarget(creature, member, size.width, size.height, spriteSize)
+                  : pickCreatureTarget(creature, size.width, size.height, spriteSize, { visibleOnly: true })
+                next.x = again.x
+                next.y = again.y
+              }
+              if (crowdsStage(next, stagePoint, clearance) || (next.x - stagePoint.x) * side < 0) {
+                next.x = stagePoint.x + side * (clearance + randomBetween(0, clearance * 0.6))
+              }
+            }
             if (sleep === 'drowsy') next.y = Math.max(next.y, Math.min(drowsyMinY(size.height), size.height * 0.8 - spriteSize * 0.5))
             swimmer.targetX = next.x
             swimmer.targetY = next.y
@@ -4298,10 +4500,22 @@ function AquariumScene({
         const sleepBob = sleep === 'asleep' ? Math.sin(time / 1_700 + swimmer.bobOffset) * 3.5 : 0
         sprite.classList.toggle('is-drowsy', sleep === 'drowsy' || (sleep === 'asleep' && !settledAsleep))
         sprite.classList.toggle('is-asleep', settledAsleep)
-        sprite.style.transform = `translate3d(${swimmer.x - spriteSize / 2}px, ${swimmer.y - spriteSize / 2 + floatY + sleepBob}px, 0)`
+        // On the stage: drawn a little bigger and in front, as if up at the
+        // glass. It bobs while it waits and wobbles while it talks.
+        swimmer.stage += (stageTarget - swimmer.stage) * Math.min(1, delta * 0.005)
+        if (swimmer.stage < 0.002 && stageTarget === 0) swimmer.stage = 0
+        const front = swimmer.stage
+        sprite.classList.toggle('on-stage', onStage || front > 0.05)
+        const talking = onStage && stageSpeaking
+        const stageBob = front > 0 ? Math.sin(time / (talking ? 170 : 640) + swimmer.bobOffset) * (talking ? 3 : 4.5) * front : 0
+        const stageTilt = front > 0
+          ? (talking ? Math.sin(time / 95 + swimmer.bobOffset) * (isJellyfish ? 3 : 6) : Math.sin(time / 1_300 + swimmer.bobOffset) * 4) * front
+          : 0
+        sprite.style.transform = `translate3d(${swimmer.x - spriteSize / 2}px, ${swimmer.y - spriteSize / 2 + floatY + sleepBob + stageBob}px, 0)`
         if (creatureArt) {
           const facing = isJellyfish ? 1 : swimmer.facing
-          creatureArt.style.transform = `scaleX(${facing}) rotate(${feedingTilt + wiggle + droop + sleepTilt * facing}deg)`
+          const grown = front > 0 ? ` scale(${(1 + stageGrow * front).toFixed(3)})` : ''
+          creatureArt.style.transform = `scaleX(${facing}) rotate(${feedingTilt + wiggle + droop + sleepTilt * facing + stageTilt}deg)${grown}`
         }
       }
 
@@ -5034,6 +5248,15 @@ function pickCreatureTarget(
   }
 
   return pickTarget(width, height, spriteSize, options)
+}
+
+// Where a creature the cast has placed should head: somewhere inside the glass
+// while it is "in", somewhere in its wing while it is "out" (tankCast.ts).
+function pickCastTarget(creature: AquariumCreature, member: CastMember, width: number, height: number, spriteSize: number) {
+  const inside = pickCreatureTarget(creature, width, height, spriteSize, { visibleOnly: true })
+  if (member.place === 'in') return inside
+  const wing = wingRange(width, spriteSize, member.side, tankOverhang)
+  return { x: randomBetween(wing.left, wing.right), y: inside.y }
 }
 
 function parseUtcLikeTimestamp(value: string) {

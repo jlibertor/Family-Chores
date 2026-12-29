@@ -1,5 +1,10 @@
 # The wide tank
 
+> **Changed 2026-12-28.** The water is still this wide, but fish no longer wander it at random.
+> A few are in view and the rest wait in the wings, taking turns; the crab and lobster take
+> turns on the sand; the danios swim as a school. See `TANK_CAST_AND_STAGE.md`, which is the
+> current rule. What follows is how the wide water came about.
+
 **Status:** built 2026-09-06, verified in a real build with 14 residents; **not deployed**
 (frontend only — ships with the next `deploy-frontend.ps1 -Rebuild`).
 

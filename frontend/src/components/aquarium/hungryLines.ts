@@ -268,6 +268,20 @@ const talkerSpecies: Partial<Record<TalkerId, string>> = {
   jellyfish: 'happy-jellyfish',
 }
 
+/** The species a character is in the tank, for the four that are residents. Gus and Sheldon are not creatures. */
+export function talkerSpeciesId(talker: TalkerId): string | null {
+  return talkerSpecies[talker] ?? null
+}
+
+/** The characters that can swim or walk to the middle of the tank: the residents that are there. */
+export function movingTalkers(speciesIds: Iterable<string>): TalkerId[] {
+  const species = new Set(speciesIds)
+  return talkerIds.filter((talker) => {
+    const id = talkerSpecies[talker]
+    return id !== undefined && species.has(id)
+  })
+}
+
 /**
  * The characters that are in the tank right now. Four of them are residents
  * that may or may not have hatched yet; Gus is there while he is crossing or
