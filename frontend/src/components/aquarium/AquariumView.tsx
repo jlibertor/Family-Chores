@@ -20,6 +20,7 @@ import {
   registerTankTap,
   type TankInteraction,
 } from './tankInteraction'
+import { hungryLineCaption, hungryLineCue, hungryLineDelayMs, hungryLinePace, nextHungryTalker, presentTalkers, type TalkerId } from './hungryLines'
 import { getTankMoodBehavior, hungryTankCries, moodHasVocal, moodVocalCue } from './tankMood'
 import { alignDelayToTankSurpriseSlot, delayToNextTankSurpriseSlot, pickTankSurpriseDelay, pickTankSurpriseKind, tankSurpriseCopy, type TankSurpriseKind } from './tankSurprise'
 import {
@@ -1536,6 +1537,8 @@ function AquariumScene({
   const turtleTestStartedAtRef = useRef(0)
   const turtleNodeRef = useRef<HTMLDivElement | null>(null)
   const turtleTapRef = useRef<TurtleTap | null>(null)
+  // Who spoke the last hungry line (hungryLines.ts), so the characters take turns.
+  const lastHungryTalkerRef = useRef<TalkerId | null>(null)
   const turtlePearlNodeRef = useRef<HTMLButtonElement | null>(null)
   const turtlePearlClaimedRef = useRef(false)
   // The plecostomus (pleco.ts): his own clock, kept across remounts and reloads.
@@ -1672,8 +1675,8 @@ function AquariumScene({
 
   // A happy tank has a voice: hums and the odd little cheer. The hungry end of
   // the scale used to complain and grumble here too; that is switched off in
-  // tankMood.ts (hungryTankCries) until the characters can say a line instead.
-  // The mood table sets how loud and how often.
+  // tankMood.ts (hungryTankCries), and the effect below this one has the
+  // characters say a line instead. The mood table sets how loud and how often.
   useEffect(() => {
     const behavior = getTankMoodBehavior(mood)
     if (!moodHasVocal(behavior.vocalStyle)) return undefined
@@ -1696,6 +1699,48 @@ function AquariumScene({
     }
     schedule()
     return () => window.clearTimeout(timeoutId)
+  }, [mood])
+
+  // A hungry tank asks for food in words (hungryLines.ts): every several
+  // minutes one of the characters that is in the tank says a short recorded
+  // line, taking turns, with the words shown while it plays. Never at night.
+  useEffect(() => {
+    const pace = hungryLinePace(mood)
+    if (!pace) return undefined
+
+    let timeoutId = 0
+    let captionTimeout = 0
+    let first = true
+    const schedule = () => {
+      const delay = hungryLineDelayMs(pace, Math.random(), first)
+      first = false
+      timeoutId = window.setTimeout(() => {
+        if (document.visibilityState === 'visible' && nightPhaseRef.current === 'day') {
+          const present = presentTalkers({
+            speciesIds: creaturesListRef.current.map((creature) => creature.species_id),
+            turtlePhase: (turtleTestRef.current ?? turtleRef.current)?.phase,
+          })
+          const talker = nextHungryTalker(present, lastHungryTalkerRef.current, Math.random())
+          if (talker) {
+            lastHungryTalkerRef.current = talker
+            const take = playTankCue(hungryLineCue(talker, pace.tier))
+            const caption = take === null ? null : hungryLineCaption(talker, pace.tier, take)
+            if (caption) {
+              // Shown only where no other notice is up, and taken down only if it is still this one.
+              setFeedNotice((current) => current || caption)
+              window.clearTimeout(captionTimeout)
+              captionTimeout = window.setTimeout(() => setFeedNotice((current) => (current === caption ? '' : current)), 6_000)
+            }
+          }
+        }
+        schedule()
+      }, delay)
+    }
+    schedule()
+    return () => {
+      window.clearTimeout(timeoutId)
+      window.clearTimeout(captionTimeout)
+    }
   }, [mood])
 
   useEffect(() => {

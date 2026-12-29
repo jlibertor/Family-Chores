@@ -1,0 +1,214 @@
+// A hungry tank asks for food in words (2026-12-28, Jeremy).
+//
+// The tank used to cry when it was hungry: a complaint every couple of
+// minutes, a moan every twenty to forty-five seconds when starving. That was
+// switched off (tankMood.ts, `hungryTankCries`). Now and then one of the
+// tank's six talking characters says a short line in its own voice instead.
+//
+//   - The lines are recorded clips, not live speech. The tank has no parent
+//     PIN, so it cannot ask a cloud voice for anything; the clips are made
+//     once with the talking fish lab's voices by
+//     scripts/generate-hungry-lines.mjs and played like any other tank sound
+//     (tankSounds.ts builds a cue for every character and tier from this file).
+//   - Far less often than the crying was, and never at night: sleeping fish
+//     do not talk.
+//   - They take turns, and only a character that is in the tank speaks.
+//
+// The words below are also the caption shown while a clip plays, and what the
+// generator reads aloud: change a line here, then run the generator again.
+// Pure module, no DOM, so it is tested with node --test.
+
+import type { TankMood } from './tankMood'
+
+/** The tank's talking characters, in the order they take turns. The same ids as the talking fish lab. */
+export const talkerIds = ['benny', 'pufferfish', 'gus', 'sheldon', 'crab', 'jellyfish'] as const
+export type TalkerId = (typeof talkerIds)[number]
+
+export const talkerNames: Record<TalkerId, string> = {
+  benny: 'Benny',
+  pufferfish: 'Pufferfish',
+  gus: 'Gus',
+  sheldon: 'Sheldon',
+  crab: 'Crab',
+  jellyfish: 'Jellyfish',
+}
+
+/** `hungry` is a nudge; `urgent` is for a very hungry or starving tank. */
+export const hungryTiers = ['hungry', 'urgent'] as const
+export type HungryTier = (typeof hungryTiers)[number]
+
+/**
+ * What each character says. Short, in character, kind, and about chores:
+ * the tank is fed when the family does them. Nothing here should make a
+ * child feel bad; it is a nudge from a cartoon, not a complaint.
+ */
+export const hungryLines: Record<TalkerId, Record<HungryTier, readonly string[]>> = {
+  benny: {
+    hungry: [
+      'Is it feeding time? It feels like feeding time!',
+      'Hello? Anybody? I could really go for a snack!',
+      'Chores make the food happen! Just saying!',
+      'My tummy is doing little flips. Hungry flips!',
+    ],
+    urgent: [
+      "I'm so hungry I forgot what I was saying!",
+      'Please, please, please, somebody do a chore!',
+      'I counted the food. There is no food!',
+      'Hungry! Very hungry! Still love you, though!',
+    ],
+  },
+  pufferfish: {
+    hungry: [
+      'I am a little hungry. Not that anyone asked.',
+      'The food has not arrived. I have noticed.',
+      'A chore would be nice. No pressure. Some pressure.',
+      'Feeding time appears to be running late.',
+    ],
+    urgent: [
+      'I am now very hungry. This is me, excited.',
+      'I am puffing up. It is the hunger.',
+      'The dishes are right there. So is my appetite.',
+      'Still no food. I remain calm. Barely.',
+    ],
+  },
+  gus: {
+    hungry: [
+      'No rush. But I could eat.',
+      'In my experience, food follows chores.',
+      "I've been hungry since about Tuesday.",
+      'A little something would be welcome. Eventually.',
+    ],
+    urgent: [
+      "Even a turtle gets hungry. I'm there now.",
+      'I have waited patiently. I am still hungry.',
+      'Somebody do a chore. Take your time. Not too much.',
+      "My shell is rumbling. That's new.",
+    ],
+  },
+  sheldon: {
+    hungry: [
+      'Mm. I woke up hungry.',
+      'Is it feeding time? Wake me if it is.',
+      'I dreamed about a leaf. A tasty one.',
+      "I'd wash more glass with a little snack.",
+    ],
+    urgent: [
+      'Too hungry to nap. That never happens.',
+      "I can't sleep. My tummy keeps talking.",
+      "Could somebody do a chore? Please? I'll wait here.",
+      'So hungry. So sleepy. Mostly hungry.',
+    ],
+  },
+  crab: {
+    hungry: [
+      'Attention! The tank is hungry. Somebody do a chore!',
+      'Feeding time is overdue. I keep the schedule.',
+      'You there! One chore. Chop chop!',
+      "I've inspected the food supply. There isn't one.",
+    ],
+    urgent: [
+      'This is your foreman speaking. We are very hungry!',
+      'Unacceptable! Somebody take out the trash!',
+      'Emergency meeting! Subject: no food!',
+      "I'm filing a complaint. With these claws.",
+    ],
+  },
+  jellyfish: {
+    hungry: [
+      "Ohh, I'm floating on an empty tummy.",
+      "Wouldn't a little snack be lovely?",
+      'I dreamed of food. It was wonderful.',
+      'A chore would make the whole tank smile.',
+    ],
+    urgent: [
+      "Ohh, I'm so hungry I'm drifting sideways.",
+      "I love you all. I'd love a snack more.",
+      'Please feed us. It would be so, so lovely.',
+      'Even the bubbles look tasty now.',
+    ],
+  },
+}
+
+// ---------------------------------------------------------------- the clips
+
+export type HungryLineCueId = `voice-${TalkerId}-${HungryTier}`
+
+/** The sound cue, and the clips' base name under /sounds/fish/: "voice-gus-hungry" has takes -1 to -4. */
+export const hungryLineCue = (talker: TalkerId, tier: HungryTier): HungryLineCueId => `voice-${talker}-${tier}`
+
+/** The caption for one take of a cue: who is speaking, and the words. Null for a take that does not exist. */
+export function hungryLineCaption(talker: TalkerId, tier: HungryTier, take: number): string | null {
+  const line = hungryLines[talker][tier][take]
+  return line ? `${talkerNames[talker]}: “${line}”` : null
+}
+
+// ------------------------------------------------------------------- pacing
+
+export type HungryLinePace = { tier: HungryTier; minMs: number; maxMs: number }
+
+const minute = 60_000
+
+/**
+ * How often a tank in this mood speaks up, or null for a mood that says
+ * nothing. The crying this replaced ran every 2 to 3 minutes when hungry,
+ * every 45 to 90 seconds when very hungry and every 20 to 45 seconds when
+ * starving; these are several times rarer on purpose.
+ */
+export function hungryLinePace(mood: TankMood): HungryLinePace | null {
+  if (mood === 'hungry') return { tier: 'hungry', minMs: 8 * minute, maxMs: 14 * minute }
+  if (mood === 'very_hungry') return { tier: 'urgent', minMs: 5 * minute, maxMs: 9 * minute }
+  if (mood === 'sad') return { tier: 'urgent', minMs: 3 * minute, maxMs: 6 * minute }
+  return null
+}
+
+/**
+ * The wait before the next line. `roll` is a random number from 0 up to 1.
+ * The first line after the tank turns hungry (or the page opens on a hungry
+ * tank) comes a little sooner than the usual gap, but never straight away.
+ */
+export function hungryLineDelayMs(pace: HungryLinePace, roll: number, first: boolean): number {
+  const spread = Math.min(Math.max(roll, 0), 1)
+  if (first) return Math.round(pace.minMs * (0.4 + 0.6 * spread))
+  return Math.round(pace.minMs + (pace.maxMs - pace.minMs) * spread)
+}
+
+// --------------------------------------------------------------- who speaks
+
+/** The tank's species ids for the four characters that are ordinary residents. */
+const talkerSpecies: Partial<Record<TalkerId, string>> = {
+  benny: 'benny-fish',
+  pufferfish: 'pufferfish',
+  crab: 'crab',
+  jellyfish: 'happy-jellyfish',
+}
+
+/**
+ * The characters that are in the tank right now. Four of them are residents
+ * that may or may not have hatched yet; Gus is there while he is crossing or
+ * has arrived; Sheldon lives by the plants and is always there.
+ */
+export function presentTalkers(tank: { speciesIds: Iterable<string>; turtlePhase: string | null | undefined }): TalkerId[] {
+  const species = new Set(tank.speciesIds)
+  return talkerIds.filter((talker) => {
+    if (talker === 'sheldon') return true
+    if (talker === 'gus') return tank.turtlePhase === 'crossing' || tank.turtlePhase === 'arrived'
+    return species.has(talkerSpecies[talker] as string)
+  })
+}
+
+/**
+ * Whose turn it is: the next character after `last`, going round the tank
+ * and skipping anyone who is not there. With nobody having spoken yet, `roll`
+ * (a random number from 0 up to 1) picks who starts, so a tank that is
+ * reloaded often does not always open with the same voice.
+ */
+export function nextHungryTalker(present: readonly TalkerId[], last: TalkerId | null, roll: number): TalkerId | null {
+  if (present.length === 0) return null
+  if (last === null) return present[Math.min(present.length - 1, Math.floor(Math.min(Math.max(roll, 0), 1) * present.length))]
+  const from = talkerIds.indexOf(last)
+  for (let step = 1; step <= talkerIds.length; step += 1) {
+    const candidate = talkerIds[(from + step) % talkerIds.length]
+    if (present.includes(candidate)) return candidate
+  }
+  return null
+}

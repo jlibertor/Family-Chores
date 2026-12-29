@@ -11,7 +11,10 @@
 // registry can be unit-tested with `node --test`; the player at the bottom is
 // the only part that touches `Audio`.
 
+import { hungryLineCue, hungryLines, hungryTiers, talkerIds, talkerNames, type HungryLineCueId } from './hungryLines.ts'
+
 export type TankCueId =
+  | HungryLineCueId
   | 'tank-bubble'
   | 'phone-buzz'
   | 'feed-splash'
@@ -46,11 +49,32 @@ export type TankCue = {
   files: readonly string[]
   /** Default playback volume (0..1) against the -16 LUFS masters. */
   volume: number
+  /**
+   * True for a cue whose clips are fetched when they are played, through one
+   * shared player, and are left out of the first-touch warm-up. The spoken
+   * lines are: there are dozens, and any one is heard a few times a day.
+   */
+  lazy?: boolean
 }
 
 function takes(base: string, count: number): string[] {
   return Array.from({ length: count }, (_, index) => `${base}-${index + 1}.mp3`)
 }
+
+/**
+ * A hungry tank's spoken lines (hungryLines.ts): one cue for each character
+ * and tier, one take for each line, so take N of a cue is line N.
+ */
+const hungryLineCues: TankCue[] = talkerIds.flatMap((talker) =>
+  hungryTiers.map((tier) => ({
+    id: hungryLineCue(talker, tier),
+    label: `${talkerNames[talker]}: ${tier === 'hungry' ? 'hungry' : 'very hungry'}`,
+    when: tier === 'hungry' ? 'Hungry tank, every ten minutes or so' : 'Very hungry or starving tank, every few minutes',
+    files: takes(hungryLineCue(talker, tier), hungryLines[talker][tier].length),
+    volume: 0.42,
+    lazy: true,
+  })),
+)
 
 export const tankCues: readonly TankCue[] = [
   { id: 'tank-bubble', label: 'Tank bubbles', when: 'Ambient, every few minutes', files: takes('aquarium-tank-bubble', 4), volume: 0.11 },
@@ -76,6 +100,7 @@ export const tankCues: readonly TankCue[] = [
   { id: 'egg-crack', label: 'Egg cracks', when: 'Hatch ceremony: the shell splits', files: takes('egg-crack', 4), volume: 0.45 },
   { id: 'hatch-debut', label: 'Newborn peep', when: 'Hatch ceremony: the newborn rises', files: takes('hatch-debut', 4), volume: 0.5 },
   { id: 'rave-cheer', label: 'Rave cheer', when: 'The disco ball lights up', files: takes('rave-cheer', 4), volume: 0.45 },
+  ...hungryLineCues,
 ]
 
 const cuesById = new Map<TankCueId, TankCue>(tankCues.map((cue) => [cue.id, cue]))
@@ -92,6 +117,11 @@ export function tankCueSources(cue: TankCue): string[] {
 
 export function allTankSources(): string[] {
   return tankCues.flatMap(tankCueSources)
+}
+
+/** The clips warmed up on the first touch: everything except the lazy cues. */
+export function eagerTankSources(): string[] {
+  return tankCues.filter((cue) => !cue.lazy).flatMap(tankCueSources)
 }
 
 /**
@@ -115,6 +145,28 @@ const audioCache = new Map<string, HTMLAudioElement>()
 const lastTakeByCue = new Map<TankCueId, number>()
 let unlocked = false
 let unlockInFlight = false
+/** The one player every lazy cue uses. Started once from a touch, so it may play by itself later. */
+let sharedAudio: HTMLAudioElement | null = null
+
+/** A twentieth of a second of silence as a WAV, for starting the shared player from a touch. */
+function silentClipUrl(): string {
+  const samples = 400
+  const bytes = new DataView(new ArrayBuffer(44 + samples * 2))
+  const text = (offset: number, value: string) => [...value].forEach((char, index) => bytes.setUint8(offset + index, char.charCodeAt(0)))
+  text(0, 'RIFF')
+  bytes.setUint32(4, 36 + samples * 2, true)
+  text(8, 'WAVEfmt ')
+  bytes.setUint32(16, 16, true)
+  bytes.setUint16(20, 1, true)
+  bytes.setUint16(22, 1, true)
+  bytes.setUint32(24, 8000, true)
+  bytes.setUint32(28, 16000, true)
+  bytes.setUint16(32, 2, true)
+  bytes.setUint16(34, 16, true)
+  text(36, 'data')
+  bytes.setUint32(40, samples * 2, true)
+  return URL.createObjectURL(new Blob([bytes.buffer], { type: 'audio/wav' }))
+}
 
 function getAudio(source: string) {
   let audio = audioCache.get(source)
@@ -134,7 +186,21 @@ function getAudio(source: string) {
 export function unlockTankAudio() {
   if (unlocked || unlockInFlight || typeof Audio === 'undefined') return
   unlockInFlight = true
-  const sources = allTankSources()
+  // The shared player is started from this touch too, with silence, so a spoken line can start unprompted later.
+  try {
+    if (!sharedAudio) sharedAudio = new Audio()
+    const shared = sharedAudio
+    if (!shared.src) {
+      shared.src = silentClipUrl()
+      shared.volume = 0
+      void shared.play().catch(() => {
+        // Stays locked until a later touch; a spoken line is then simply not heard.
+      })
+    }
+  } catch {
+    // No Blob URLs here: the spoken lines stay silent, the rest of the tank is unaffected.
+  }
+  const sources = eagerTankSources()
   let unlockedCount = 0
   let settledCount = 0
 
@@ -173,9 +239,12 @@ export type PlayTankCueOptions = {
   scale?: number
 }
 
-/** Play one take of a cue. Never throws; a blocked or missing file is silent. */
-export function playTankCue(id: TankCueId, options: PlayTankCueOptions = {}) {
-  if (typeof Audio === 'undefined') return
+/**
+ * Play one take of a cue. Never throws; a blocked or missing file is silent.
+ * Returns which take was asked for (0-based), or null where there is no audio.
+ */
+export function playTankCue(id: TankCueId, options: PlayTankCueOptions = {}): number | null {
+  if (typeof Audio === 'undefined') return null
   const cue = tankCue(id)
   const sources = tankCueSources(cue)
   const take = pickTake(sources.length, lastTakeByCue.get(id) ?? null)
@@ -184,9 +253,18 @@ export function playTankCue(id: TankCueId, options: PlayTankCueOptions = {}) {
   const volume = Math.min(1, Math.max(0, requested))
 
   try {
-    const audio = getAudio(sources[take])
-    audio.pause()
-    audio.currentTime = 0
+    let audio: HTMLAudioElement
+    if (cue.lazy) {
+      // Fetched now, into the one player that was started from a touch.
+      if (!sharedAudio) sharedAudio = new Audio()
+      audio = sharedAudio
+      audio.pause()
+      audio.src = sources[take]
+    } else {
+      audio = getAudio(sources[take])
+      audio.pause()
+      audio.currentTime = 0
+    }
     audio.volume = volume
     audio.muted = false
     void audio.play().catch(() => {
@@ -195,4 +273,5 @@ export function playTankCue(id: TankCueId, options: PlayTankCueOptions = {}) {
   } catch {
     // Audio is garnish. Never let it take the tank down with it.
   }
+  return take
 }

@@ -107,10 +107,10 @@ export function getTankMoodBehavior(mood: TankMood): TankMoodBehavior {
  * Whether a hungry tank cries. Off since 2026-12-28: a hungry tank complained
  * every two or three minutes, a very hungry one every minute or so and a
  * starving one every twenty to forty-five seconds, which was too much
- * (Jeremy). A hungry tank is quiet for now. The plan is for the tank's
- * characters to say a line in their own voices at these moments instead, so
- * the timing table above and the clips are kept: `moodVocalCue` is where that
- * line will be chosen.
+ * (Jeremy). The tank's characters now say a short line in their own voices
+ * instead, far less often: see hungryLines.ts. The old clips and the vocal
+ * timing in the table above are kept, so setting this back to true brings the
+ * cries back alongside the lines.
  */
 export const hungryTankCries = false
 
