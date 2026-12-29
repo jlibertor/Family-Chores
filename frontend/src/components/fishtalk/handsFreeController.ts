@@ -5,6 +5,7 @@
 import {
   defaultFacingDegrees,
   defaultHandsFreeConfig,
+  engage,
   handsFreeMaxMs,
   hasCompany,
   initialAttention,
@@ -30,6 +31,10 @@ export type HandsFreeView = {
   running: boolean
   person: string | null
   facing: boolean
+  /** The person being attended to is in this frame. False while they are held on to through a look away. */
+  inView: boolean
+  /** They have the fish's attention, so a look away is forgiven for longer. */
+  engaged: boolean
   company: boolean
   /** Someone the camera cannot name is facing the tablet, and nobody enrolled is being attended to. */
   guest: boolean
@@ -56,6 +61,8 @@ export const idleView = (): HandsFreeView => ({
   running: false,
   person: null,
   facing: false,
+  inView: false,
+  engaged: false,
   company: false,
   guest: false,
   micOpen: false,
@@ -194,7 +201,7 @@ export class HandsFreeController {
     }
     const now = performance.now()
     const verdicts = judgeFaces(report.faces, report.names, report.thresholds, this.facingDegrees)
-    const { state, events } = stepAttention(this.attention, verdicts, now, this.config)
+    const { state, events } = stepAttention(this.attention, verdicts, now, this.config, this.busy)
     this.attention = state
 
     const mayListen = this.deps().mayListen?.() ?? true
@@ -238,6 +245,8 @@ export class HandsFreeController {
     this.show({
       person: state.person,
       facing: Boolean(seen?.facing),
+      inView: Boolean(seen),
+      engaged: state.engaged,
       company: hasCompany(state, now, this.config),
       guest: state.person === null && verdicts.some((verdict) => verdict.name === null && verdict.facing),
       yaw: seen?.yaw ?? null,
@@ -357,6 +366,8 @@ export class HandsFreeController {
       }
       return
     }
+    // Whoever is being answered has the fish's attention from here on.
+    this.attention = engage(this.attention)
     await this.takeTurn(async () => {
       this.show({ lastEvent: 'Heard something. Working on a reply.' })
       const outcome = await this.deps().turn(utterance, { speaker: verdict.speaker, company: verdict.company })

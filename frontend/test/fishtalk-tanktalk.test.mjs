@@ -10,7 +10,11 @@ import {
   parseTankDevice,
   readTankDevice,
   tankDeviceKey,
+  attendantOnReturn,
+  tankInitial,
+  tankMark,
   tankMarkText,
+  tankSameFishMs,
   tankMode,
   tankModeWatches,
   tankGuestVisits,
@@ -222,4 +226,70 @@ test('the end of an open house is given in household time', () => {
   // 04:00 UTC on the 31st is 8 pm Pacific on the 30th.
   assert.equal(openHouseEnds(Date.UTC(2026, 11, 31, 4, 0)), 'Wednesday, December 30 at 8:00 PM')
   assert.equal(openHouseEnds(Date.UTC(2027, 6, 4, 19, 30)), 'Sunday, July 4 at 12:30 PM')
+})
+
+// ------------------------------------------------------ the letter and picture
+
+test('the mark is a letter and a small picture in the ordinary run of things', () => {
+  const open = { ok: true, reason: null, settings: { from: '07:00', to: '21:00' } }
+  const quiet = { person: null, micOpen: false, hearing: false, busy: false, needsTap: false, problem: '' }
+  const mark = (activity = {}, mode = 'live') => tankMark(mode, open, { ...quiet, ...activity })
+  const glyph = (activity, mode) => {
+    const { letter, icon, spelled, faint } = mark(activity, mode)
+    return [letter, icon, spelled, faint]
+  }
+
+  // Jeremy, 2026-12-29: "D for Dad, Q for Quinn, and then some icons if it's listening or talking or waiting".
+  assert.equal(tankInitial('Dad'), 'D')
+  assert.equal(tankInitial(' quinn'), 'Q')
+  assert.equal(tankInitial(''), '')
+
+  assert.deepEqual(glyph(), ['', 'eye', false, false])
+  assert.deepEqual(glyph({ guest: true }), ['?', 'eye', false, false])
+  assert.deepEqual(glyph({ person: 'Dad' }), ['D', 'clock', false, false])
+  assert.deepEqual(glyph({ person: 'Dad', micOpen: true }), ['D', 'mic', false, false])
+  assert.deepEqual(glyph({ person: 'Dad', micOpen: true, hearing: true }), ['D', 'hearing', false, false])
+  assert.deepEqual(glyph({ person: 'Quinn', busy: true }), ['Q', 'dots', false, false])
+  assert.deepEqual(glyph({ person: 'Quinn', busy: true, speaking: true }), ['Q', 'speaker', false, false])
+  // Held on to through a look away: the letter goes faint.
+  assert.deepEqual(glyph({ person: 'Dad', micOpen: true, away: true }), ['D', 'mic', false, true])
+  assert.equal(mark({ away: true }).faint, false)
+
+  assert.equal(mark({ person: 'Dad', micOpen: true, note: tankNotes.noWords }).icon, 'question')
+  assert.equal(mark({ person: 'Dad', micOpen: true, note: tankNotes.lookedAway }).icon, 'eye-off')
+  assert.equal(mark({ person: 'Dad', micOpen: true, note: tankNotes.failed }).icon, 'cross')
+  assert.equal(mark({}, 'closed').icon, 'moon')
+  assert.equal(mark({}, 'starting').icon, 'clock')
+})
+
+test('the words are spelled out when somebody has to do something, or the tank is not running', () => {
+  const open = { ok: true, reason: null, settings: { from: '07:00', to: '21:00' } }
+  const quiet = { person: null, micOpen: false, hearing: false, busy: false, needsTap: false, problem: '' }
+  const mark = (activity = {}, mode = 'live') => tankMark(mode, open, { ...quiet, ...activity })
+
+  for (const activity of [{ needsTap: true }, { person: 'Dad', needsTap: true }, { problem: 'Talking: the camera did not start' }, { person: 'Dad', micWaiting: true }]) {
+    const shown = mark(activity)
+    assert.deepEqual([shown.alert, shown.spelled, shown.icon], [true, true, 'alert'], JSON.stringify(activity))
+  }
+  assert.equal(mark({ person: 'Dad', needsTap: true }).letter, 'D')
+  for (const mode of ['revoked', 'offline', 'unready', 'paused', 'recorded']) assert.equal(mark({}, mode).spelled, true, mode)
+  assert.equal(mark({}, 'paused').icon, 'pause')
+  assert.equal(mark({}, 'recorded').icon, 'mic-off')
+
+  // The words are the same ones as ever, shown or not: a screen reader gets them either way.
+  for (const activity of [{}, { person: 'Dad', micOpen: true }, { guest: true }, { person: 'Dad', busy: true }]) {
+    assert.deepEqual(tankMarkText('live', open, { ...quiet, ...activity }), { text: mark(activity).text, alert: mark(activity).alert })
+  }
+  assert.equal(mark({ person: 'Dad', micOpen: true }).text, 'Hi, Dad. Listening')
+})
+
+test('someone who has only just gone gets the character they were talking to back', () => {
+  const movers = ['benny', 'pufferfish', 'crab', 'jellyfish']
+  assert.equal(attendantOnReturn('crab', 10_000, 10_000 + tankSameFishMs, movers), 'crab')
+  // Too long ago: a new one is picked.
+  assert.equal(attendantOnReturn('crab', 10_000, 10_001 + tankSameFishMs, movers), null)
+  // Nobody came before, or the one who did no longer lives here.
+  assert.equal(attendantOnReturn(null, 10_000, 11_000, movers), null)
+  assert.equal(attendantOnReturn('gus', 10_000, 11_000, movers), null)
+  assert.equal(attendantOnReturn('crab', Number.NEGATIVE_INFINITY, 11_000, movers), null)
 })

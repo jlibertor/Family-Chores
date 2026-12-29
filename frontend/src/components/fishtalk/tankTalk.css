@@ -1,9 +1,10 @@
 /* The talking tank: a small mark in the corner of the tank and the words being said. */
 
+/* Above the full-screen tank (App.css, .aquarium-immersive, 500), which is how the kitchen tablet runs. */
 .tank-talk {
   position: fixed;
   inset: 0;
-  z-index: 40;
+  z-index: 510;
   pointer-events: none;
 }
 
@@ -32,6 +33,59 @@
 .tank-talk-mark:disabled {
   cursor: default;
   opacity: 0.85;
+}
+
+/* The ordinary run of things: a letter and a small picture, easy to ignore. */
+.tank-talk-mark[data-spelled='false'] {
+  gap: 6px;
+  /* Smaller than the app's buttons: it is there to be glanced at, not pressed. */
+  min-height: 28px;
+  padding: 4px 9px 4px 8px;
+  border-color: rgb(255 255 255 / 18%);
+  background: rgb(8 28 44 / 40%);
+  color: rgb(242 251 255 / 82%);
+}
+
+.tank-talk-letter {
+  min-width: 0.7em;
+  font-weight: 700;
+  text-align: center;
+}
+
+/* Its person is looking away: held on to, for now. */
+.tank-talk-letter[data-faint='true'] {
+  opacity: 0.4;
+}
+
+.tank-talk-icon {
+  flex: none;
+  width: 16px;
+  height: 16px;
+}
+
+.tank-talk-icon[data-icon='hearing'] {
+  color: #ff9c9c;
+  animation: tank-talk-pulse 0.7s ease-in-out infinite alternate;
+}
+
+.tank-talk-icon[data-icon='dots'] {
+  animation: tank-talk-pulse 0.5s ease-in-out infinite alternate;
+}
+
+@keyframes tank-talk-pulse {
+  from {
+    opacity: 0.45;
+  }
+
+  to {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tank-talk-icon {
+    animation: none !important;
+  }
 }
 
 .tank-talk-alert {

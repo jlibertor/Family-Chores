@@ -33,8 +33,10 @@ import { readStored, storageKeys } from './labShared'
 import { buildParticipants, isChildName, parseExtraPeople } from './participants.ts'
 import { spokenWords } from './selfTest.ts'
 import { createTankApi } from './tankApi'
+import TankMarkIcon from './TankMarkIcon'
 import {
   addKidLogEntry,
+  attendantOnReturn,
   parseKidLog,
   tankAttendHoldMs,
   tankGuestHoldMs,
@@ -42,7 +44,7 @@ import {
   tankGuestVisits,
   tankKidLogKey,
   tankLeaveMs,
-  tankMarkText,
+  tankMark,
   tankMicWaitMs,
   tankMode,
   tankModeWatches,
@@ -105,12 +107,13 @@ export default function TalkingTank({
   const [problem, setProblem] = useState('')
   const [note, setNote] = useState('')
   const [micWaiting, setMicWaiting] = useState(false)
+  const [speaking, setSpeaking] = useState(false)
 
   const noLog = useCallback(() => {}, [])
   const { recognition, videoRef, canvasRef } = useRecognition(noLog)
   const { onFrame, setSlowWhenIdle, start: startCamera, stop: stopCamera, error: cameraError } = recognition
 
-  const [player] = useState(() => new VoicePlayer(api, () => {}, () => {}))
+  const [player] = useState(() => new VoicePlayer(api, setSpeaking, () => {}))
   const [voices] = useState(loadTankVoices)
   const participants = useMemo(() => buildParticipants(members, loadNames(), parseExtraPeople(readStored(storageKeys.extraPeople))), [members])
 
@@ -125,6 +128,8 @@ export default function TalkingTank({
   /** The character up at the glass, being talked to. */
   const attendantRef = useRef<FishId | null>(null)
   const lastAttendantRef = useRef<FishId | null>(null)
+  /** When the person the last character was up for went (`Date.now()`). */
+  const leftAtRef = useRef(Number.NEGATIVE_INFINITY)
   const speciesRef = useRef(speciesIds)
   useEffect(() => {
     speciesRef.current = speciesIds
@@ -133,7 +138,8 @@ export default function TalkingTank({
   /**
    * A character comes up to the glass and waits, saying nothing; or the one
    * already there stays a while longer. Which one is random, from those that
-   * live in this tank and can swim or walk there.
+   * live in this tank and can swim or walk there; except that someone who
+   * has only just gone gets the one they were talking to back.
    */
   const attend = useCallback((holdMs: number) => {
     const there = tankStage.current()
@@ -144,7 +150,8 @@ export default function TalkingTank({
     }
     // Somebody is in the middle of saying something (a hungry line): let them finish.
     if (there && Date.now() < there.speakingUntil) return
-    const who = pickAttendant(movingTalkers(speciesRef.current), lastAttendantRef.current, Math.random())
+    const movers = movingTalkers(speciesRef.current)
+    const who = attendantOnReturn(lastAttendantRef.current, leftAtRef.current, Date.now(), movers) ?? pickAttendant(movers, lastAttendantRef.current, Math.random())
     if (!who) return
     attendantRef.current = who
     lastAttendantRef.current = who
@@ -443,6 +450,7 @@ export default function TalkingTank({
       // They have gone: it drifts off, unless it is in the middle of a sentence.
       const there = tankStage.current()
       if (there && there.talker === attendantRef.current && Date.now() >= there.speakingUntil) tankStage.rest(tankLeaveMs)
+      if (attendantRef.current) leftAtRef.current = Date.now()
       attendantRef.current = null
     }
   }, [attend, personHere])
@@ -517,7 +525,7 @@ export default function TalkingTank({
     [player],
   )
 
-  const mark = tankMarkText(mode, status, {
+  const mark = tankMark(mode, status, {
     person: view.person,
     micOpen: view.micOpen,
     hearing: view.hearing,
@@ -530,6 +538,8 @@ export default function TalkingTank({
     guest: watching && view.guest,
     micWaiting: watching && micWaiting,
     note: watching ? note : '',
+    speaking,
+    away: !view.facing,
   })
   const canPause = mode === 'live' || mode === 'recorded' || mode === 'paused'
 
@@ -538,6 +548,8 @@ export default function TalkingTank({
       <button
         type="button"
         className={`tank-talk-mark${mark.alert ? ' tank-talk-alert' : ''}`}
+        data-spelled={mark.spelled}
+        title={mark.text}
         disabled={!canPause}
         aria-label={mode === 'paused' ? 'The fish are paused. Wake them.' : `${mark.text}. Tap to pause the talking for an hour.`}
         onClick={() => {
@@ -546,7 +558,13 @@ export default function TalkingTank({
         }}
       >
         <span className="tank-talk-dot" data-on={watching ? (view.micOpen ? 'mic' : 'camera') : 'off'} aria-hidden="true" />
-        {mark.text}
+        {mark.letter && (
+          <span className="tank-talk-letter" data-faint={mark.faint} aria-hidden="true">
+            {mark.letter}
+          </span>
+        )}
+        <TankMarkIcon icon={mark.icon} />
+        {mark.spelled && <span>{mark.text}</span>}
       </button>
       {caption && (
         <p className="tank-talk-caption" aria-live="polite">

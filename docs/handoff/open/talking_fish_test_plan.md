@@ -1,6 +1,6 @@
 # Talking fish on the kitchen tablet: test plan
 
-**Follows** `aquarium_ai_debug_page.md` · **Written** 2026-12-27, updated 2026-12-28 · **Status** deployed and checked on a desktop browser; the tablet trial is still to run (see "Where it stands" at the end)
+**Follows** `aquarium_ai_debug_page.md` · **Written** 2026-12-27, updated 2026-12-29 · **Status** deployed and checked on a desktop browser; the tablet trial is still to run (see "Where it stands" at the end)
 
 Jeremy asked for the plan and then for the build to follow it straight through, so this document is both: the decisions taken, the protocol for running the trial on the tablet, and the targets that turn the results into Proceed / Revise / Drop.
 
@@ -77,6 +77,7 @@ After the first trial Jeremy asked for the fish to respond to who is there inste
 - **Which character.** One that is named answers ("Pufferfish, …"). Otherwise they take turns, going round the tank from whoever spoke last (see "Six characters").
 - **Company.** With other people in view the fish still answer, but do not presume who spoke: no name, no personal memory used or added. A short thread of the group's own talk is kept, apart from anyone's memory, so a follow-up makes sense.
 - **Leaving.** About 2.5 seconds after the adult is out of view the microphone closes.
+- **Having the fish's attention (2026-12-29).** The two rules above are for someone only passing. Facing the tablet for a second and a half in one look, or being answered, gives that person the fish's attention for the rest of the visit: they may then be out of view for 8 seconds before the visit ends, and speech counts if they faced the tablet within the 6 seconds before it began. Time a character spends answering is not counted against either. The numbers are in `defaultHandsFreeConfig` (`fishtalk/handsFree.ts`). See "A look away no longer ends the visit".
 - **Turn-taking.** The microphone hears nothing while a fish is speaking, so the fish never answer themselves. There is no talking over the fish in this mode.
 - **Noise.** The speech finder learns the room: the room level is the quietest moment of the last three seconds, so a steady noise (fan, dishwasher) becomes the room within a few seconds. Anything with no rise and fall in loudness is treated as a machine and dropped. Fewer than two words back from transcription is ignored.
 - **Time limit.** It holds the Parent session open for up to two hours, then stops by itself, which lets the usual idle timeout release the camera.
@@ -223,6 +224,44 @@ Which of these, if either, was the tablet's trouble is not known.
 **Checked.** Unit tests. In the local tank, asleep, with a pretend camera and microphone and real OpenAI calls, watching the microphone and measuring the sound reaching the output: a hello was heard, the microphone was let go, a recorded line played (mean level 0.09), the microphone came back and the same character was still at the glass; a question was then heard, the microphone let go, the live reply played (0.15 on a voice's first line of a session, which is always a little hot, 0.10 after), and the microphone came back. With recorded lines made to fail, the live voice answered the hello instead.
 
 **Not checked.** The kitchen tablet. Sound actually leaving a speaker: the measurement is of what the page hands to the device.
+
+### A look away no longer ends the visit, and the mark is a letter and a picture (2026-12-29)
+
+Jeremy, the next morning: still silent; then "it just works spontaneously"; then, once it was talking, two things. Looking away for half a second and back made the tank register him as gone and then back, which interrupted the whole conversation: once someone has its attention, a look away of some seconds should be forgiven, and only sustained looking away should end it. And the mark in the bottom right had gone; he asked for something subtle and slightly cryptic there: the first letter of whoever is recognised, and small pictures for listening, talking, waiting.
+
+**What was found.**
+
+- **The mark was underneath the full-screen tank.** The talking tank's layer sat at `z-index` 40 and the full-screen tank ("Full tank", how the kitchen tablet runs) at 500, so in full screen neither the mark nor the words being said could be seen. The night before he had seen the mark because the tank was not in full screen.
+- **That most likely explains the silent morning.** After a reload the tank waits for one touch before the browser lets it use sound, and says so on the mark: "Tap the tank once so the fish can hear you". In full screen that was invisible. The live counters show no sentence reaching the server that morning until 9:51, and two within eight seconds then. So the tank was probably waiting for a touch, and got one. This is the reading that fits; it was not watched happening.
+- **A visit ended after 2.5 seconds out of view, and each new visit brought a different character.** With a real face, a turned head is often not recognised at all, so a look away is the same as walking off. The character at the glass drifted away, the microphone closed, and on the look back a new character came up (the picker avoids the one that came last) and the microphone was opened afresh.
+
+**How it works now.**
+
+- **Attention.** As under "Hands-free mode": a look of a second and a half, or being answered, earns 8 seconds of being out of view and 6 seconds of talking without looking, not counting the time a character is answering. Someone only passing is let go after 2.5 seconds as before. The lab's hands-free mode follows the same rules.
+- **The same character comes back.** If its person returns within 45 seconds of going (`tankSameFishMs`), the character that was at the glass, or the one last talked to, comes up again, not a new one.
+- **The layer is above the full-screen tank** (`z-index` 510), so the mark and the words being said show there too.
+- **The mark is a dot, a letter and a small picture** (`tankMark` in `fishtalk/tankTalk.ts`; the pictures are drawn in `TankMarkIcon.tsx`). The words are spelled out only when somebody has to do something or the tank is not running; they are always the button's label and tooltip.
+
+| On the mark | Meaning |
+| --- | --- |
+| dot | grey: camera and microphone off. Amber: camera on. Red: microphone open. |
+| letter | first letter of whoever is recognised (D for Dad). `?` is a face the tank cannot name. Faint: that person is not facing the tank now and is being held on to. |
+| eye | watching; nobody known in view |
+| microphone | listening to its person |
+| microphone, pulsing red | speech is coming in now |
+| three dots | working on an answer (or, for a moment after one, taking the microphone back) |
+| speaker | a character is talking |
+| clock | waiting: the microphone is opening, or the tank is starting |
+| question mark | did not catch that |
+| eye, struck through | speech ignored because nobody known was looking at the tank |
+| cross | could not answer |
+| moon | outside the talking hours |
+| spelled out, amber | needs doing: tap the tank once; allow the microphone; microphone or camera blocked; cannot reach the server; switched off |
+| spelled out | paused by a tap on the mark ("Paused. Tap to wake"); over the day's cap |
+
+**Checked.** Unit tests (attention through a look away, two short looks not adding up, talking while looking away, time spent answering, the mark's letter and pictures, the returning character). In the local tank in full screen, with a pretend camera that can be turned away and a pretend microphone, and real OpenAI calls: the mark showed and was the top element in its corner; five seconds out of view left the letter faint, the microphone open and the same character at the glass; eleven seconds ended the visit at eight; a sentence begun three seconds into a look away was heard and answered, with sound measured at the output, and the mark went microphone, pulsing microphone, dots, speaker, microphone.
+
+**Not checked.** The kitchen tablet. Whether 8 and 6 seconds are the right lengths for a real kitchen: longer holds mean more answers to things not said to the tank.
 
 ### The open house (2026-12-28)
 

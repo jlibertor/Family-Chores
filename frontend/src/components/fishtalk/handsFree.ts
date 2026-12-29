@@ -88,12 +88,25 @@ export function judgeFaces(
 export type HandsFreeConfig = {
   /** How long an enrolled adult must stay before they are greeted. */
   lingerMs: number
-  /** How long they must be out of view before the visit is over. */
+  /** How long they must be out of view before the visit is over, until they have its attention (`engageMs`). */
   leaveGapMs: number
+  /**
+   * Facing the tablet this long in one look, or being answered, gives them the
+   * fish's attention for the rest of the visit: from then on a look away is
+   * forgiven for longer (Jeremy, 2026-12-29: a glance away of half a second
+   * was ending the conversation).
+   */
+  engageMs: number
+  /** With the fish's attention, how long they may be out of view before the visit is over. */
+  engagedLeaveGapMs: number
+  /** Facing frames further apart than this are two looks, not one. */
+  lookGapMs: number
   /** No second greeting for the same person within this long. */
   regreetMs: number
   /** Speech counts as meant for the fish if the speaker faced the tablet this recently before it began. */
   facingGraceMs: number
+  /** The same, once they have the fish's attention: they may look away and go on talking for this long. */
+  engagedFacingGraceMs: number
   /** Other people count as present for this long after they were last seen. */
   companyHoldMs: number
   /** Whether to greet at all. */
@@ -103,8 +116,12 @@ export type HandsFreeConfig = {
 export const defaultHandsFreeConfig: HandsFreeConfig = {
   lingerMs: 3000,
   leaveGapMs: 2500,
+  engageMs: 1500,
+  engagedLeaveGapMs: 8000,
+  lookGapMs: 1000,
   regreetMs: 10 * 60 * 1000,
   facingGraceMs: 1500,
+  engagedFacingGraceMs: 6000,
   companyHoldMs: 2000,
   greet: true,
 }
@@ -118,6 +135,12 @@ export type Attention = {
   lastSeen: number
   /** When they were last seen facing the tablet. 0 when never this visit. */
   lastFacing: number
+  /** When the look at the tablet now under way began. 0 when they have not looked this visit. */
+  lookingSince: number
+  /** They have the fish's attention: they looked long enough, or were answered. A look away is then forgiven for longer. */
+  engaged: boolean
+  /** When this was last stepped. 0 before the first step of a visit. */
+  steppedAt: number
   /** When anyone else was last in view. 0 when never this visit. */
   companyAt: number
   greetedThisVisit: boolean
@@ -130,10 +153,16 @@ export const initialAttention = (): Attention => ({
   since: 0,
   lastSeen: 0,
   lastFacing: 0,
+  lookingSince: 0,
+  engaged: false,
+  steppedAt: 0,
   companyAt: 0,
   greetedThisVisit: false,
   lastGreeted: {},
 })
+
+/** Someone who has just been answered has the fish's attention, however briefly they looked. */
+export const engage = (attention: Attention): Attention => (attention.person ? { ...attention, engaged: true } : attention)
 
 export type AttentionEvent =
   | { type: 'arrived'; name: string }
@@ -148,22 +177,35 @@ export const hasCompany = (attention: Attention, now: number, config: HandsFreeC
  *
  * The fish attend to one enrolled adult at a time: whoever arrived first,
  * and the nearest if two arrive together. They stay with that person until
- * they have been out of view for a moment. Faces that are not enrolled never
- * start a visit; they only count as company.
+ * they have been out of view for a moment: a short moment for someone only
+ * passing, a longer one for someone who has looked at the tablet long enough
+ * to have the fish's attention, so that a glance away does not end the visit.
+ * Faces that are not enrolled never start a visit; they only count as company.
+ *
+ * `busy` is true while a character is answering. Time spent listening to an
+ * answer is not time spent away: the clocks that count a look away stand
+ * still for it.
  */
 export function stepAttention(
   state: Attention,
   verdicts: readonly FaceVerdict[],
   now: number,
   config: HandsFreeConfig = defaultHandsFreeConfig,
+  busy = false,
 ): { state: Attention; events: AttentionEvent[] } {
   const events: AttentionEvent[] = []
   const enrolled = verdicts.filter((verdict) => verdict.name !== null)
   let next: Attention = { ...state }
 
+  if (busy && next.person && next.steppedAt > 0) {
+    const answering = Math.max(0, now - next.steppedAt)
+    next.lastSeen = Math.min(now, next.lastSeen + answering)
+    if (next.lastFacing > 0) next.lastFacing = Math.min(now, next.lastFacing + answering)
+  }
+
   const current = next.person ? enrolled.find((verdict) => verdict.name === next.person) : undefined
 
-  if (next.person && !current && now - next.lastSeen >= config.leaveGapMs) {
+  if (next.person && !current && now - next.lastSeen >= (next.engaged ? config.engagedLeaveGapMs : config.leaveGapMs)) {
     events.push({ type: 'left', name: next.person })
     next = { ...initialAttention(), lastGreeted: next.lastGreeted }
   }
@@ -176,6 +218,8 @@ export function stepAttention(
       since: now,
       lastSeen: now,
       lastFacing: nearest.facing ? now : 0,
+      lookingSince: nearest.facing ? now : 0,
+      engaged: false,
       companyAt: 0,
       greetedThisVisit: false,
     }
@@ -185,7 +229,12 @@ export function stepAttention(
   const seen = next.person ? enrolled.find((verdict) => verdict.name === next.person) : undefined
   if (seen) {
     next.lastSeen = now
-    if (seen.facing) next.lastFacing = now
+    if (seen.facing) {
+      // One look, unless the last facing frame is too long ago to be part of it.
+      if (next.lookingSince === 0 || now - next.lastFacing > config.lookGapMs) next.lookingSince = now
+      next.lastFacing = now
+      if (now - next.lookingSince >= config.engageMs) next.engaged = true
+    }
     if (verdicts.length > 1) next.companyAt = now
 
     const lastGreeted = next.lastGreeted[seen.name as string] ?? Number.NEGATIVE_INFINITY
@@ -202,6 +251,7 @@ export function stepAttention(
     }
   }
 
+  next.steppedAt = now
   return { state: next, events }
 }
 
@@ -269,9 +319,11 @@ export type UtteranceVerdict = {
  * Was something that was just said meant for the fish?
  *
  * Only while an enrolled adult is being attended to, and only if that adult
- * faced the tablet at some point from just before the speech began. With
- * other people in view the fish still answer, but treat the speaker as
- * unknown, because a second face does not say who spoke.
+ * faced the tablet at some point from just before the speech began: a moment
+ * before for someone only passing, several seconds for someone who has the
+ * fish's attention, who may look away and go on talking. With other people in
+ * view the fish still answer, but treat the speaker as unknown, because a
+ * second face does not say who spoke.
  */
 export function judgeUtterance(
   attention: Attention,
@@ -280,7 +332,8 @@ export function judgeUtterance(
 ): UtteranceVerdict {
   if (!attention.person) return { accept: false, reason: 'nobody', speaker: null, company: false }
   const company = hasCompany(attention, speech.endedAt, config)
-  if (attention.lastFacing < speech.startedAt - config.facingGraceMs) {
+  const grace = attention.engaged ? config.engagedFacingGraceMs : config.facingGraceMs
+  if (attention.lastFacing < speech.startedAt - grace) {
     return { accept: false, reason: 'not_facing', speaker: null, company }
   }
   return { accept: true, reason: 'ok', speaker: company ? null : attention.person, company }

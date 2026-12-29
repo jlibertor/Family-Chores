@@ -10,6 +10,7 @@ import {
   initialAttention,
   isFacing,
   judgeFaces,
+  engage,
   judgeUtterance,
   micRefusedRetryMs,
   micRetryDue,
@@ -69,12 +70,12 @@ test('facing the tablet means both head angles inside the tolerance', () => {
 
 // ---------------------------------------------------------------- attention
 
-/** Runs frames through the tracker. Each entry is [time in ms, faces]. */
+/** Runs frames through the tracker. Each entry is [time in ms, faces, whether a character is answering]. */
 function watch(frames, config = defaultHandsFreeConfig, start = initialAttention()) {
   let state = start
   const events = []
-  for (const [at, faces] of frames) {
-    const step = stepAttention(state, judge(faces), at, config)
+  for (const [at, faces, busy = false] of frames) {
+    const step = stepAttention(state, judge(faces), at, config, busy)
     state = step.state
     for (const event of step.events) events.push({ at, ...event })
   }
@@ -132,7 +133,8 @@ test('a blink of the camera does not end the visit, but a real absence does', ()
 
 test('coming back within ten minutes is not greeted again; after that it is', () => {
   const visit = (from) => Array.from({ length: 30 }, (_, index) => [from + index * 150, [jeremy()]])
-  const gone = (from) => [[from, []], [from + 3000, []]]
+  // Long enough to be gone even for someone who had the fish's attention.
+  const gone = (from) => [[from, []], [from + defaultHandsFreeConfig.engagedLeaveGapMs + 500, []]]
   const first = watch([...visit(0), ...gone(5000)])
   assert.deepEqual(first.events.map((event) => event.type), ['arrived', 'greet', 'left'])
 
@@ -171,6 +173,79 @@ test('a greeting given in company says so', () => {
   const frames = Array.from({ length: 30 }, (_, index) => [index * 150, [jeremy(), stranger()]])
   const greet = watch(frames).events.find((event) => event.type === 'greet')
   assert.equal(greet.company, true)
+})
+
+// ------------------------------------------------ having the fish's attention
+
+/** Facing the tank from `from` for `ms`, a frame every 150 ms. */
+const looking = (from, ms) => Array.from({ length: Math.floor(ms / 150) + 1 }, (_, index) => [from + index * 150, [jeremy()]])
+
+test('a proper look gives them the fish\'s attention, and a glance away no longer ends the visit', () => {
+  // Jeremy, 2026-12-29: looking away for half a second and back was ending the conversation.
+  const look = looking(1000, 2000)
+  assert.equal(watch(look).state.engaged, true)
+
+  // Out of view for five seconds, then back: one visit throughout.
+  const quietly = { ...defaultHandsFreeConfig, greet: false }
+  const glance = [...look, [3500, []], [5500, []], [8000, []], [8200, [jeremy()]]]
+  const held = watch(glance, quietly)
+  assert.deepEqual(held.events.map((event) => event.type), ['arrived'])
+  assert.equal(held.state.person, 'Jeremy')
+
+  // Gone for good: the visit ends, later than it would for someone passing.
+  const goneAt = 3000 + defaultHandsFreeConfig.engagedLeaveGapMs + 100
+  const left = watch([...look, [3500, []], [3000 + defaultHandsFreeConfig.leaveGapMs + 100, []], [goneAt, []]], quietly)
+  assert.deepEqual(left.events.map((event) => [event.type, event.at]), [['arrived', 1000], ['left', goneAt]])
+  assert.equal(left.state.engaged, false)
+})
+
+test('a passing look is not attention: two short looks do not add up to a long one', () => {
+  const frames = [
+    ...looking(1000, 600),
+    ...Array.from({ length: 10 }, (_, index) => [1750 + index * 150, [jeremy({ yaw: 60 })]]),
+    ...looking(3400, 600),
+  ]
+  const { state } = watch(frames)
+  assert.equal(state.person, 'Jeremy')
+  assert.equal(state.engaged, false)
+  // One frame missed in the middle of a look does not break it.
+  const blink = [...looking(1000, 600), ...looking(1900, 900)]
+  assert.equal(watch(blink).state.engaged, true)
+})
+
+test('with the fish\'s attention they may look away and go on talking, though not for ever', () => {
+  const turned = (from, ms) => Array.from({ length: Math.floor(ms / 200) + 1 }, (_, index) => [from + index * 200, [jeremy({ yaw: 70 })]])
+  const { state } = watch([...looking(1000, 2000), ...turned(3200, 12_000)])
+  const soon = 3000 + defaultHandsFreeConfig.engagedFacingGraceMs - 500
+  assert.equal(judgeUtterance(state, { startedAt: soon, endedAt: soon + 1500 }).accept, true)
+  const late = 3000 + defaultHandsFreeConfig.engagedFacingGraceMs + 500
+  assert.deepEqual(judgeUtterance(state, { startedAt: late, endedAt: late + 1500 }).reason, 'not_facing')
+})
+
+test('being answered gives attention, however briefly they looked', () => {
+  const { state } = watch(looking(1000, 300))
+  assert.equal(state.engaged, false)
+  assert.equal(engage(state).engaged, true)
+  // Nobody there: nothing to hold on to.
+  assert.equal(engage(initialAttention()).engaged, false)
+})
+
+test('time spent listening to an answer is not time spent away', () => {
+  // A proper look, then eleven seconds with their back turned while a character answers.
+  const answer = Array.from({ length: 56 }, (_, index) => [3200 + index * 200, [], true])
+  const answered = watch([...looking(1000, 2000), ...answer])
+  assert.deepEqual(answered.events.map((event) => event.type), ['arrived'])
+  // The answer ends at 14.2 s. They reply two seconds later without looking round: still theirs.
+  const reply = 14_200 + 2000
+  assert.equal(judgeUtterance(answered.state, { startedAt: reply, endedAt: reply + 1200 }).accept, true)
+
+  // The same eleven seconds with nobody answering: they have gone.
+  const silence = answer.map(([at, faces]) => [at, faces, false])
+  assert.deepEqual(watch([...looking(1000, 2000), ...silence]).events.map((event) => event.type), ['arrived', 'left'])
+
+  // And once the answer is over the clock runs again.
+  const after = watch([...looking(1000, 2000), ...answer, [14_400, []], [14_200 + defaultHandsFreeConfig.engagedLeaveGapMs + 300, []]])
+  assert.deepEqual(after.events.map((event) => event.type), ['arrived', 'left'])
 })
 
 // ------------------------------------------------------- was it meant for us

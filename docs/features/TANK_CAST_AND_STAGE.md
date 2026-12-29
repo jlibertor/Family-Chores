@@ -1,6 +1,6 @@
 # Who is in view, the danio school, and the stage
 
-**Last verified against the code:** 2026-12-28.
+**Last verified against the code:** 2026-12-29.
 
 Three rules for what the fish do when no tank event wants them. Each is a pure module with tests; `AquariumView.tsx` only wires them into the frame loop.
 
@@ -35,7 +35,7 @@ The danios share one roaming point and each keeps a slot beside it: a tight, sli
 
 `tankStage` is one small shared record: which character has the middle, until when, and whether it is speaking. The tank reads it every frame. Three things write to it:
 
-- the talking tank (`fishtalk/TalkingTank.tsx`): the character that comes up to the glass when someone is recognised and the microphone is open for them (a character at the glass means the tank is listening; nobody the camera cannot name is visited), and whoever answers;
+- the talking tank (`fishtalk/TalkingTank.tsx`): the character that comes up to the glass when someone is recognised and the microphone is open for them (a character at the glass means the tank is listening; nobody the camera cannot name is visited), and whoever answers. Which character is random, except that someone who comes back within 45 seconds of going gets the same one again;
 - a hungry line (`hungryLines.ts`): the character that says it;
 - a recorded hello, where those are switched on.
 

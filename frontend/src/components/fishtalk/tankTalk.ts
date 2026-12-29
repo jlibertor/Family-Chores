@@ -169,42 +169,103 @@ export type TankActivity = {
   micWaiting?: boolean
   /** A few words about what just happened ("Didn't catch that"), shown for a moment. */
   note?: string
+  /** A character's voice is sounding now. While busy and not speaking, the answer is still being fetched. */
+  speaking?: boolean
+  /** Its person is not facing the tank in this frame: they are being held on to through a look away. */
+  away?: boolean
 }
 
-/** The few words on the tank's mark, and whether it is worth a second look. */
-export function tankMarkText(mode: TankMode, status: TankStatus | null, activity: TankActivity): { text: string; alert: boolean } {
+/**
+ * The small pictures on the mark:
+ *
+ *   eye       watching, nobody known in view
+ *   mic       listening to its person
+ *   hearing   speech is coming in now
+ *   dots      working on an answer
+ *   speaker   a character is talking
+ *   clock     waiting for something to start (the first answer, the microphone)
+ *   question  did not catch that
+ *   eye-off   speech ignored: nobody known was looking at the tank
+ *   cross     could not answer
+ *   moon      outside the talking hours
+ *   pause     paused by a tap
+ *   mic-off   over the day's cap: not listening until tomorrow
+ *   alert     needs somebody to do something; the words are shown
+ */
+export type TankIcon = 'eye' | 'mic' | 'hearing' | 'dots' | 'speaker' | 'clock' | 'question' | 'eye-off' | 'cross' | 'moon' | 'pause' | 'mic-off' | 'alert'
+
+/**
+ * The tank's mark. In the ordinary run of things it is a letter and a small
+ * picture, easy to ignore and enough to see what the tank thinks is going on
+ * (Jeremy, 2026-12-29): the first letter of whoever it recognises ("D" for
+ * Dad, "?" for a face it cannot name), faint while that person is looking
+ * away, and what it is doing. The words are spelled out only when somebody
+ * has to do something, or the tank is not running; they are always there for
+ * a screen reader.
+ */
+export type TankMark = {
+  text: string
+  /** Worth a second look: something needs doing. */
+  alert: boolean
+  /** Whether the words are shown, and not just the letter and the picture. */
+  spelled: boolean
+  letter: string
+  faint: boolean
+  icon: TankIcon
+}
+
+/** The first letter of a name, as a capital. */
+export const tankInitial = (name: string): string => (Array.from(name.trim())[0] ?? '').toUpperCase()
+
+export function tankMark(mode: TankMode, status: TankStatus | null, activity: TankActivity): TankMark {
+  const nobody = { letter: '', faint: false }
   switch (mode) {
     case 'revoked':
-      return { text: 'Talking is switched off for this tablet', alert: true }
+      return { text: 'Talking is switched off for this tablet', alert: true, spelled: true, icon: 'alert', ...nobody }
     case 'offline':
-      return { text: 'Talking: cannot reach the chores server', alert: true }
+      return { text: 'Talking: cannot reach the chores server', alert: true, spelled: true, icon: 'alert', ...nobody }
     case 'starting':
-      return { text: 'Talking: starting…', alert: false }
+      return { text: 'Talking: starting…', alert: false, spelled: false, icon: 'clock', ...nobody }
     case 'unready':
-      return { text: 'Talking: not set up on the server', alert: true }
+      return { text: 'Talking: not set up on the server', alert: true, spelled: true, icon: 'alert', ...nobody }
     case 'closed':
-      return { text: status ? `Asleep until ${clockLabel(status.settings.from)}` : 'Asleep', alert: false }
+      return { text: status ? `Asleep until ${clockLabel(status.settings.from)}` : 'Asleep', alert: false, spelled: false, icon: 'moon', ...nobody }
     case 'paused':
-      return { text: 'Paused. Tap to wake', alert: false }
+      return { text: 'Paused. Tap to wake', alert: false, spelled: true, icon: 'pause', ...nobody }
     default:
       break
   }
-  if (activity.problem) return { text: activity.problem, alert: true }
-  if (activity.needsTap) {
-    return { text: activity.person ? `Hi, ${activity.person}. Tap the tank once so the fish can hear you` : 'Tap the tank once so the fish can hear you', alert: true }
+  const who = {
+    letter: activity.person ? tankInitial(activity.person) : activity.guest ? '?' : '',
+    faint: Boolean(activity.person && activity.away),
   }
-  if (activity.busy) return { text: 'Talking', alert: false }
-  if (mode === 'recorded') return { text: tankSpeaksFirst ? 'Hellos only today' : 'Not listening until tomorrow', alert: false }
-  if (activity.hearing) return { text: 'Listening…', alert: false }
-  if (activity.note) return { text: activity.note, alert: false }
+  const alert = (text: string): TankMark => ({ text, alert: true, spelled: true, icon: 'alert', ...who })
+  const quiet = (text: string, icon: TankIcon): TankMark => ({ text, alert: false, spelled: false, icon, ...who })
+
+  if (activity.problem) return alert(activity.problem)
+  if (activity.needsTap) {
+    return alert(activity.person ? `Hi, ${activity.person}. Tap the tank once so the fish can hear you` : 'Tap the tank once so the fish can hear you')
+  }
+  if (activity.busy) return quiet('Talking', activity.speaking ? 'speaker' : 'dots')
+  if (mode === 'recorded') {
+    return { text: tankSpeaksFirst ? 'Hellos only today' : 'Not listening until tomorrow', alert: false, spelled: true, icon: 'mic-off', ...who }
+  }
+  if (activity.hearing) return quiet('Listening…', 'hearing')
+  if (activity.note) return quiet(activity.note, noteIcons[activity.note] ?? 'question')
   if (activity.person) {
-    if (activity.micOpen) return { text: `Hi, ${activity.person}. Listening`, alert: false }
-    if (activity.micWaiting) return { text: `Hi, ${activity.person}. Allow the microphone on this tablet`, alert: true }
-    return { text: `Hi, ${activity.person}. One moment…`, alert: false }
+    if (activity.micOpen) return quiet(`Hi, ${activity.person}. Listening`, 'mic')
+    if (activity.micWaiting) return alert(`Hi, ${activity.person}. Allow the microphone on this tablet`)
+    return quiet(`Hi, ${activity.person}. One moment…`, 'clock')
   }
   // Seen, and not known: said so, because nothing else will happen for them.
-  if (activity.guest) return { text: "Someone is here, but I can't tell who", alert: false }
-  return { text: 'Watching', alert: false }
+  if (activity.guest) return quiet("Someone is here, but I can't tell who", 'eye')
+  return quiet('Watching', 'eye')
+}
+
+/** The mark's words alone, and whether they are worth a second look. */
+export function tankMarkText(mode: TankMode, status: TankStatus | null, activity: TankActivity): { text: string; alert: boolean } {
+  const { text, alert } = tankMark(mode, status, activity)
+  return { text, alert }
 }
 
 /** How long the microphone may go unanswered before the mark says to allow it. */
@@ -217,6 +278,24 @@ export const tankNotes = {
   lookedAway: 'Look at the tank when you talk to it',
   failed: "Couldn't answer just then. Try again",
 } as const
+/** The picture that goes with each of them. */
+const noteIcons: Record<string, TankIcon> = {
+  [tankNotes.noWords]: 'question',
+  [tankNotes.lookedAway]: 'eye-off',
+  [tankNotes.failed]: 'cross',
+}
+
+/**
+ * How long after its person goes the same character comes back for them, and
+ * not a new one: a visit that was only interrupted carries on with whoever
+ * was being talked to.
+ */
+export const tankSameFishMs = 45_000
+
+/** The character to bring back for someone who has only just gone, or null when a new one should be picked. */
+export function attendantOnReturn<Fish extends string>(last: Fish | null, leftAt: number, now: number, movers: readonly Fish[]): Fish | null {
+  return last !== null && movers.includes(last) && now - leftAt <= tankSameFishMs ? last : null
+}
 
 // ------------------------------------------------------- talk with children
 
