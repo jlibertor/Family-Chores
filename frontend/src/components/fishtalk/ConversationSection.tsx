@@ -17,7 +17,7 @@ import {
 } from './conversation.ts'
 import { describeVoice, fishIds, fishKinds, fishNames, nextFish, type FishId } from './fishVoices.ts'
 import { everyone, greetingFor, whoAnswers } from './handsFree.ts'
-import type { TurnOutcome } from './handsFreeController'
+import type { TurnContext, TurnOutcome } from './handsFreeController'
 import { HandsFreePanel } from './HandsFreePanel'
 import type { ReplyProviderId, TranscriptionProviderId } from './labApi'
 import { errorText, isAbort, type LabShared } from './labShared'
@@ -134,7 +134,7 @@ export function ConversationSection({ lab }: { lab: LabShared }) {
   const runTurn = async (
     input: { kind: 'voice'; samples: Float32Array; seconds: number } | { kind: 'typed'; text: string },
     releasedAt: number,
-    auto?: { speaker: string | null; company: boolean },
+    auto?: TurnContext,
   ): Promise<TurnOutcome> => {
     const turn = (turnRef.current += 1)
     const abort = new AbortController()
@@ -144,7 +144,9 @@ export function ConversationSection({ lab }: { lab: LabShared }) {
       ? {
           speaker: auto.speaker,
           memoryPaused: auto.company,
-          note: auto.company ? 'Hands-free, with other people in view: nothing personal.' : `Hands-free: ${auto.speaker} is in view.`,
+          note: auto.company
+            ? `Hands-free, with ${auto.present.length > 1 ? auto.present.join(' and ') : 'other people'} in view: nothing personal.`
+            : `Hands-free: ${auto.speaker} is in view.`,
         }
       : chooseSpeaker({ useRecognition: useRecognized, manual, recognition: recognition.snapshot(), now: Date.now() })
     setSpeakerNote(choice.note)
@@ -193,6 +195,10 @@ export function ConversationSection({ lab }: { lab: LabShared }) {
       // In company nothing personal is used or kept. Hands-free still keeps a short
       // thread of the group's own talk, apart from anyone's memory, so follow-ups make sense.
       const memoryKey = choice.memoryPaused ? (auto ? everyone : null) : choice.speaker
+      // Hands-free in company: the character is told who is at the glass, since it cannot tell which of them spoke,
+      // and that it may be talking to a child if any of them is one.
+      const together = auto?.company ? { present: auto.present, strangers: auto.strangers } : {}
+      const child = auto?.company ? auto.present.some((name) => lab.isChild(name)) : lab.isChild(choice.speaker)
       // Hands-free the characters share one thread per person, each reply marked with who gave it, so a
       // follow-up answered by a different one still makes sense. By hand each keeps its own memory.
       const history = !memoryKey ? [] : auto ? rememberedByTank(memory, memoryKey) : remembered(memory, memoryKey, turnFish)
@@ -238,7 +244,8 @@ export function ConversationSection({ lab }: { lab: LabShared }) {
                 text: heard,
                 history,
                 bystanders: choice.memoryPaused,
-                child: lab.isChild(choice.speaker),
+                ...together,
+                child,
                 spoken: { voice: settings.openai.voice, style: settings.openai.style },
               },
               signal,
@@ -306,7 +313,8 @@ export function ConversationSection({ lab }: { lab: LabShared }) {
           text: heard,
           history,
           bystanders: choice.memoryPaused,
-          child: lab.isChild(choice.speaker),
+          ...together,
+          child,
           provider: activeProvider,
         },
         abort.signal,

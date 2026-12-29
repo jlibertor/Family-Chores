@@ -58,6 +58,9 @@ export function createTankApi(apiBaseUrl: string, key: string) {
         text: string
         history: readonly Turn[]
         bystanders: boolean
+        /** In company: everyone at the glass the camera can name, and whether a face it cannot name is there too. */
+        present?: readonly string[]
+        strangers?: boolean
         child?: boolean
         spoken: { voice: string; style: string }
       },

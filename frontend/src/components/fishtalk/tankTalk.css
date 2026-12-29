@@ -57,6 +57,12 @@
   opacity: 0.4;
 }
 
+/* Whoever is at the glass with them: lighter, and close up to the letter before. */
+.tank-talk-other {
+  margin-left: -3px;
+  font-weight: 500;
+}
+
 .tank-talk-icon {
   flex: none;
   width: 16px;

@@ -5,7 +5,7 @@
 import { useEffect, useRef, useState } from 'react'
 
 import { defaultFacingDegrees, handsFreeMaxMs } from './handsFree.ts'
-import { HandsFreeController, idleView, type HandsFreeView, type TurnOutcome } from './handsFreeController'
+import { HandsFreeController, idleView, type HandsFreeView, type TurnContext, type TurnOutcome } from './handsFreeController'
 import type { HeardUtterance } from './handsFreeMic'
 import type { LabShared } from './labShared'
 import { microphoneSupported } from './micRecorder'
@@ -33,7 +33,7 @@ export function HandsFreePanel({
   /** False while the cloud side is not available. */
   ready: boolean
   greet: (name: string) => Promise<void>
-  turn: (utterance: HeardUtterance, context: { speaker: string | null; company: boolean }) => Promise<TurnOutcome>
+  turn: (utterance: HeardUtterance, context: TurnContext) => Promise<TurnOutcome>
   onRunning: (running: boolean) => void
 }) {
   const { recognition, player, setMicOn, holdSessionUntil, onStopAll } = lab
@@ -158,7 +158,9 @@ export function HandsFreePanel({
 
       <p className="ft-readout" aria-live="polite" data-state={view.person ? (view.facing ? 'match' : 'uncertain') : 'off'}>
         {statusWords(view)}
-        {view.running && view.company ? ' (others in view: nothing personal)' : ''}
+        {view.running && view.company
+          ? ` (${view.others.length > 0 ? `with ${view.others.join(' and ')}${view.strangers ? ' and someone else' : ''}` : 'others in view'}: nothing personal)`
+          : ''}
       </p>
       {view.lastEvent && <p className="ft-muted">{view.lastEvent}</p>}
 

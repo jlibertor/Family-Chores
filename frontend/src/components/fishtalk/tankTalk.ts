@@ -173,6 +173,12 @@ export type TankActivity = {
   speaking?: boolean
   /** Its person is not facing the tank in this frame: they are being held on to through a look away. */
   away?: boolean
+  /** The other people it can name who are at the glass with its person. */
+  others?: readonly string[]
+  /** Those of them not facing the tank in this frame: held on to through a look away, as its person is. */
+  othersAway?: readonly string[]
+  /** A face it cannot name is at the glass with its person. */
+  strangers?: boolean
 }
 
 /**
@@ -199,9 +205,12 @@ export type TankIcon = 'eye' | 'mic' | 'hearing' | 'dots' | 'speaker' | 'clock' 
  * picture, easy to ignore and enough to see what the tank thinks is going on
  * (Jeremy, 2026-12-29): the first letter of whoever it recognises ("D" for
  * Dad, "?" for a face it cannot name), faint while that person is looking
- * away, and what it is doing. The words are spelled out only when somebody
- * has to do something, or the tank is not running; they are always there for
- * a screen reader.
+ * away, and what it is doing. With several people at the glass the letters
+ * of the others follow ("DQ" for Dad with Quinn, "D?" for Dad with someone
+ * it cannot name), each faint while its own person is looking away or out of
+ * view. The words are spelled out only when somebody has to do
+ * something, or the tank is not running; they are always there for a screen
+ * reader.
  */
 export type TankMark = {
   text: string
@@ -210,6 +219,8 @@ export type TankMark = {
   /** Whether the words are shown, and not just the letter and the picture. */
   spelled: boolean
   letter: string
+  /** A letter for each person at the glass with that one, and "?" for a face it cannot name. Empty when they are alone. */
+  others: readonly { letter: string; faint: boolean }[]
   faint: boolean
   icon: TankIcon
 }
@@ -217,8 +228,14 @@ export type TankMark = {
 /** The first letter of a name, as a capital. */
 export const tankInitial = (name: string): string => (Array.from(name.trim())[0] ?? '').toUpperCase()
 
+/** Names as they are said: "Dad", "Dad and Quinn", "Dad, Quinn and Mom". */
+export function listNames(names: readonly string[]): string {
+  if (names.length <= 1) return names[0] ?? ''
+  return `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`
+}
+
 export function tankMark(mode: TankMode, status: TankStatus | null, activity: TankActivity): TankMark {
-  const nobody = { letter: '', faint: false }
+  const nobody = { letter: '', others: [], faint: false }
   switch (mode) {
     case 'revoked':
       return { text: 'Talking is switched off for this tablet', alert: true, spelled: true, icon: 'alert', ...nobody }
@@ -235,16 +252,24 @@ export function tankMark(mode: TankMode, status: TankStatus | null, activity: Ta
     default:
       break
   }
+  const others = activity.person ? (activity.others ?? []) : []
+  const strangers = Boolean(activity.person && activity.strangers)
   const who = {
     letter: activity.person ? tankInitial(activity.person) : activity.guest ? '?' : '',
+    others: [
+      ...others.map((name) => ({ letter: tankInitial(name), faint: Boolean(activity.othersAway?.includes(name)) })),
+      ...(strangers ? [{ letter: '?', faint: false }] : []),
+    ],
     faint: Boolean(activity.person && activity.away),
   }
+  /** Everyone at the glass, as the mark's words name them. */
+  const names = activity.person ? listNames([activity.person, ...others, ...(strangers ? ['someone else'] : [])]) : ''
   const alert = (text: string): TankMark => ({ text, alert: true, spelled: true, icon: 'alert', ...who })
   const quiet = (text: string, icon: TankIcon): TankMark => ({ text, alert: false, spelled: false, icon, ...who })
 
   if (activity.problem) return alert(activity.problem)
   if (activity.needsTap) {
-    return alert(activity.person ? `Hi, ${activity.person}. Tap the tank once so the fish can hear you` : 'Tap the tank once so the fish can hear you')
+    return alert(activity.person ? `Hi, ${names}. Tap the tank once so the fish can hear you` : 'Tap the tank once so the fish can hear you')
   }
   if (activity.busy) return quiet('Talking', activity.speaking ? 'speaker' : 'dots')
   if (mode === 'recorded') {
@@ -253,9 +278,9 @@ export function tankMark(mode: TankMode, status: TankStatus | null, activity: Ta
   if (activity.hearing) return quiet('Listening…', 'hearing')
   if (activity.note) return quiet(activity.note, noteIcons[activity.note] ?? 'question')
   if (activity.person) {
-    if (activity.micOpen) return quiet(`Hi, ${activity.person}. Listening`, 'mic')
-    if (activity.micWaiting) return alert(`Hi, ${activity.person}. Allow the microphone on this tablet`)
-    return quiet(`Hi, ${activity.person}. One moment…`, 'clock')
+    if (activity.micOpen) return quiet(`Hi, ${names}. Listening`, 'mic')
+    if (activity.micWaiting) return alert(`Hi, ${names}. Allow the microphone on this tablet`)
+    return quiet(`Hi, ${names}. One moment…`, 'clock')
   }
   // Seen, and not known: said so, because nothing else will happen for them.
   if (activity.guest) return quiet("Someone is here, but I can't tell who", 'eye')
@@ -331,6 +356,19 @@ export function parseKidLog(raw: string | null, day: string): KidLog {
   } catch {
     return empty
   }
+}
+
+/**
+ * Who an exchange is filed under when a child was at the glass: the children
+ * there, and whoever was with them, since with several people the tank cannot
+ * tell which of them spoke. "Quinn", "Quinn and Lizzy", "Quinn (with Dad)".
+ * Empty when no child was there: nothing is kept.
+ */
+export function kidLogLabel(present: readonly string[], isChild: (name: string) => boolean, strangers = false): string {
+  const children = present.filter((name) => isChild(name))
+  if (children.length === 0) return ''
+  const others = [...present.filter((name) => !isChild(name)), ...(strangers ? ['someone else'] : [])]
+  return others.length > 0 ? `${listNames(children)} (with ${listNames(others)})` : listNames(children)
 }
 
 /** The log with one more exchange. Anything from an earlier day goes. */

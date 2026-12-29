@@ -5,7 +5,9 @@ import { defaultGuestConfig, initialGuestWatch, stepGuestWatch } from '../src/co
 import {
   addKidLogEntry,
   clockLabel,
+  kidLogLabel,
   kidLogLimit,
+  listNames,
   parseKidLog,
   parseTankDevice,
   readTankDevice,
@@ -260,6 +262,56 @@ test('the mark is a letter and a small picture in the ordinary run of things', (
   assert.equal(mark({ person: 'Dad', micOpen: true, note: tankNotes.failed }).icon, 'cross')
   assert.equal(mark({}, 'closed').icon, 'moon')
   assert.equal(mark({}, 'starting').icon, 'clock')
+})
+
+test('with several people at the glass the mark shows a letter for each', () => {
+  const open = { ok: true, reason: null, settings: { from: '07:00', to: '21:00' } }
+  const quiet = { person: null, micOpen: false, hearing: false, busy: false, needsTap: false, problem: '' }
+  const mark = (activity = {}) => tankMark('live', open, { ...quiet, ...activity })
+  /** The first letter, then the others' in a row, each followed by "~" when it is shown faint. */
+  const letters = (activity) => {
+    const { letter, others } = mark(activity)
+    return [letter, others.map((other) => other.letter + (other.faint ? '~' : '')).join('')]
+  }
+
+  // Jeremy, 2026-12-29: "if 2 people show up, possibly tell me who they are".
+  assert.deepEqual(letters({ person: 'Dad', micOpen: true }), ['D', ''])
+  assert.deepEqual(letters({ person: 'Dad', micOpen: true, others: ['Quinn'] }), ['D', 'Q'])
+  assert.deepEqual(letters({ person: 'Dad', micOpen: true, others: ['Quinn', 'Mom'] }), ['D', 'QM'])
+  // A face it cannot name beside them is a question mark.
+  assert.deepEqual(letters({ person: 'Dad', micOpen: true, strangers: true }), ['D', '?'])
+  assert.deepEqual(letters({ person: 'Dad', micOpen: true, others: ['Quinn'], strangers: true }), ['D', 'Q?'])
+  // Someone held on to through a look away, or out of view for a moment, is shown faint, as the first person is.
+  assert.deepEqual(letters({ person: 'Dad', micOpen: true, others: ['Quinn', 'Mom'], othersAway: ['Quinn'], strangers: true }), ['D', 'Q~M?'])
+  // Nobody is with nobody.
+  assert.deepEqual(letters({ others: ['Quinn'], strangers: true }), ['', ''])
+  assert.deepEqual(letters({ guest: true, others: ['Quinn'] }), ['?', ''])
+
+  // The words, for a screen reader and the tooltip, name them all.
+  assert.equal(mark({ person: 'Dad', micOpen: true, others: ['Quinn'] }).text, 'Hi, Dad and Quinn. Listening')
+  assert.equal(mark({ person: 'Dad', micOpen: true, others: ['Quinn'], strangers: true }).text, 'Hi, Dad, Quinn and someone else. Listening')
+  assert.equal(mark({ person: 'Dad', needsTap: true, others: ['Quinn'] }).text, 'Hi, Dad and Quinn. Tap the tank once so the fish can hear you')
+  // The mark stays a letter and a picture, however many are there.
+  assert.equal(mark({ person: 'Dad', micOpen: true, others: ['Quinn', 'Mom'] }).spelled, false)
+
+  assert.equal(listNames([]), '')
+  assert.equal(listNames(['Dad']), 'Dad')
+  assert.equal(listNames(['Dad', 'Quinn']), 'Dad and Quinn')
+  assert.equal(listNames(['Dad', 'Quinn', 'Mom']), 'Dad, Quinn and Mom')
+})
+
+test('talk is kept for a parent whenever a child was at the glass, and says who was with them', () => {
+  const isChild = (name) => name === 'Quinn' || name === 'Lizzy'
+  assert.equal(kidLogLabel(['Quinn'], isChild), 'Quinn')
+  assert.equal(kidLogLabel(['Quinn', 'Lizzy'], isChild), 'Quinn and Lizzy')
+  // With several there the tank cannot tell who spoke, so the entry says who it might have been.
+  assert.equal(kidLogLabel(['Dad', 'Quinn'], isChild), 'Quinn (with Dad)')
+  assert.equal(kidLogLabel(['Quinn'], isChild, true), 'Quinn (with someone else)')
+  assert.equal(kidLogLabel(['Dad', 'Quinn', 'Lizzy'], isChild, true), 'Quinn and Lizzy (with Dad and someone else)')
+  // No child there: nothing is kept.
+  assert.equal(kidLogLabel(['Dad', 'Mom'], isChild), '')
+  assert.equal(kidLogLabel(['Dad'], isChild, true), '')
+  assert.equal(kidLogLabel([], isChild), '')
 })
 
 test('the words are spelled out when somebody has to do something, or the tank is not running', () => {

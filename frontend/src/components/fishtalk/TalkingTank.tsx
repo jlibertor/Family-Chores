@@ -26,7 +26,7 @@ import { stageRestMs, tankStage } from '../aquarium/tankStage.ts'
 import { rememberInTank, rememberedByTank, type Memory } from './conversation.ts'
 import { fishNames, sanitizeVoiceSettings, type FishId, type VoiceSettings } from './fishVoices.ts'
 import { everyone, greetingFor, pickAttendant, whoAnswersAtTank } from './handsFree.ts'
-import { HandsFreeController, idleView, type HandsFreeView, type TurnOutcome } from './handsFreeController'
+import { HandsFreeController, idleView, type HandsFreeView, type TurnContext, type TurnOutcome } from './handsFreeController'
 import type { HeardUtterance } from './handsFreeMic'
 import { LabError } from './labApi'
 import { readStored, storageKeys } from './labShared'
@@ -37,6 +37,7 @@ import TankMarkIcon from './TankMarkIcon'
 import {
   addKidLogEntry,
   attendantOnReturn,
+  kidLogLabel,
   parseKidLog,
   tankAttendHoldMs,
   tankGuestHoldMs,
@@ -275,7 +276,7 @@ export default function TalkingTank({
 
   /** One sentence heard from someone enrolled: to words, to whoever's turn it is, and out loud. */
   const turn = useCallback(
-    async (utterance: HeardUtterance, context: { speaker: string | null; company: boolean }): Promise<TurnOutcome> => {
+    async (utterance: HeardUtterance, context: TurnContext): Promise<TurnOutcome> => {
       const abort = new AbortController()
       abortRef.current = abort
       let answering: FishId | null = null
@@ -298,22 +299,25 @@ export default function TalkingTank({
         lastAttendantRef.current = fish
         tankStage.take(fish, { speakMs: 0, holdMs: 20_000 })
         const settings = voices[fish]
-        // In company nobody is presumed to have spoken, and nothing personal is used or kept.
+        // In company nobody is presumed to have spoken, and nothing personal is used or kept. The character is
+        // told who is at the glass, so it can talk to them together and by name.
         const thread = context.company ? everyone : context.speaker
         const history = thread ? rememberedByTank(memoryRef.current, thread) : []
-        const child = isChildName(participants, context.speaker)
+        // Any child at the glass may be the one talking, so the character speaks as to a child, and the talk is kept.
+        const kids = kidLogLabel(context.present, (name) => isChildName(participants, name), context.strangers)
+        const child = kids !== ''
 
         /** What was said and answered goes into the short thread the characters share, and for a child into the day's log. */
         const keep = (reply: string) => {
           lastSpokeRef.current = fish
           if (thread) memoryRef.current = rememberInTank(memoryRef.current, thread, fish, { heard, reply }, thread === everyone ? 6 : undefined)
           // The day's talk with a child is kept on this tablet, for a parent to read behind the PIN.
-          if (child && context.speaker) {
+          if (child) {
             try {
               const day = householdClock(Date.now()).day
               const log = addKidLogEntry(parseKidLog(window.localStorage.getItem(tankKidLogKey), day), day, {
                 at: Date.now(),
-                child: context.speaker,
+                child: kids,
                 heard,
                 fish: fishNames[fish],
                 reply,
@@ -368,6 +372,7 @@ export default function TalkingTank({
                 text: heard,
                 history,
                 bystanders: context.company,
+                ...(context.company ? { present: context.present, strangers: context.strangers } : {}),
                 child,
                 spoken: { voice: settings.openai.voice, style: settings.openai.style },
               },
@@ -540,6 +545,9 @@ export default function TalkingTank({
     note: watching ? note : '',
     speaking,
     away: !view.facing,
+    others: view.others,
+    othersAway: view.othersAway,
+    strangers: view.strangers,
   })
   const canPause = mode === 'live' || mode === 'recorded' || mode === 'paused'
 
@@ -563,6 +571,11 @@ export default function TalkingTank({
             {mark.letter}
           </span>
         )}
+        {mark.others.map((other, index) => (
+          <span key={index} className="tank-talk-letter tank-talk-other" data-faint={other.faint} aria-hidden="true">
+            {other.letter}
+          </span>
+        ))}
         <TankMarkIcon icon={mark.icon} />
         {mark.spelled && <span>{mark.text}</span>}
       </button>

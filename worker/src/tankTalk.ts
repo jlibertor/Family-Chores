@@ -531,6 +531,8 @@ export async function handleTankTalkRequest(request: Request, pathname: string, 
       text: body.text,
       history: body.history,
       bystanders: body.bystanders,
+      present: body.present,
+      strangers: body.strangers,
       child: body.child,
       spoken: body.spoken,
     };

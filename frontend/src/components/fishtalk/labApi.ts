@@ -146,6 +146,9 @@ export function createLabApi(apiBaseUrl: string, pin: string) {
         text: string
         history: readonly Turn[]
         bystanders: boolean
+        /** In company: everyone at the glass the camera can name, and whether a face it cannot name is there too. */
+        present?: readonly string[]
+        strangers?: boolean
         /** True when the speaker is a child, so the character is told. */
         child?: boolean
         provider?: ReplyProviderId
@@ -165,6 +168,9 @@ export function createLabApi(apiBaseUrl: string, pin: string) {
         text: string
         history: readonly Turn[]
         bystanders: boolean
+        /** In company: everyone at the glass the camera can name, and whether a face it cannot name is there too. */
+        present?: readonly string[]
+        strangers?: boolean
         child?: boolean
         spoken: { voice: string; style: string }
       },

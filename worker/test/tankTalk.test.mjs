@@ -395,6 +395,22 @@ test('a spoken reply streams straight through, and what it used is charged when 
 
   // A reply that is not the spoken kind is not something the tank asks for.
   assert.equal((await callTank(h, tank('reply', key, jsonBody({ fish: 'gus', text: 'Hi' })))).status, 400)
+
+  // With several people at the glass, who they are goes along too.
+  const group = { ...ask, speaker: null, bystanders: true, present: ['Dad', 'Max'], strangers: true }
+  await (await callTank(h, tank('reply', key, jsonBody(group)))).text()
+  await h.settle()
+  assert.deepEqual(h.calls[2].body, {
+    fish: 'gus',
+    speaker: null,
+    text: 'How far across are you?',
+    history: [{ role: 'user', text: 'Hi' }],
+    bystanders: true,
+    present: ['Dad', 'Max'],
+    strangers: true,
+    child: true,
+    spoken: ask.spoken,
+  })
 })
 
 test('a stream that ends without saying what it used is still charged something', async () => {

@@ -75,7 +75,7 @@ After the first trial Jeremy asked for the fish to respond to who is there inste
 - **Greeting.** An enrolled adult who faces the tank for about three seconds gets a hello from Benny by name, once per visit and not again for ten minutes. It can be switched off.
 - **Listening.** While that adult is in view the microphone is open and the tablet finds sentences by itself. A sentence is sent for a reply only if the adult faced the tablet as it began; otherwise it is dropped on the tablet and nothing is sent. The tolerance (28° by default) is a slider.
 - **Which character.** One that is named answers ("Pufferfish, …"). Otherwise they take turns, going round the tank from whoever spoke last (see "Six characters").
-- **Company.** With other people in view the fish still answer, but do not presume who spoke: no name, no personal memory used or added. A short thread of the group's own talk is kept, apart from anyone's memory, so a follow-up makes sense.
+- **Company.** With other people in view the fish still answer, but do not presume who spoke: no personal memory used or added. A short thread of the group's own talk is kept, apart from anyone's memory, so a follow-up makes sense. Since 2026-12-29 the character is told who is at the glass, so it can talk to them together and by name; see "Several people at the glass".
 - **Leaving.** About 2.5 seconds after the adult is out of view the microphone closes.
 - **Having the fish's attention (2026-12-29).** The two rules above are for someone only passing. Facing the tablet for a second and a half in one look, or being answered, gives that person the fish's attention for the rest of the visit: they may then be out of view for 8 seconds before the visit ends, and speech counts if they faced the tablet within the 6 seconds before it began. Time a character spends answering is not counted against either. The numbers are in `defaultHandsFreeConfig` (`fishtalk/handsFree.ts`). See "A look away no longer ends the visit".
 - **Turn-taking.** The microphone hears nothing while a fish is speaking, so the fish never answer themselves. There is no talking over the fish in this mode.
@@ -245,7 +245,7 @@ Jeremy, the next morning: still silent; then "it just works spontaneously"; then
 | On the mark | Meaning |
 | --- | --- |
 | dot | grey: camera and microphone off. Amber: camera on. Red: microphone open. |
-| letter | first letter of whoever is recognised (D for Dad). `?` is a face the tank cannot name. Faint: that person is not facing the tank now and is being held on to. |
+| letter | first letter of whoever is recognised (D for Dad). `?` is a face the tank cannot name. Faint: that person is not facing the tank now and is being held on to. With several people there is a letter for each, the one who leads first (see "Several people at the glass"). |
 | eye | watching; nobody known in view |
 | microphone | listening to its person |
 | microphone, pulsing red | speech is coming in now |
@@ -264,6 +264,41 @@ Jeremy, the next morning: still silent; then "it just works spontaneously"; then
 **Tried by Jeremy (2026-12-29).** After a reload he reported "Holds on now": a look away no longer interrupts the conversation.
 
 **Not checked.** Jeremy has not said whether the mark shows above the full-screen tank on the kitchen tablet, or whether he reads its letter and pictures easily. Whether 8 and 6 seconds are the right lengths for a real kitchen over several days: longer holds mean more answers to things not said to the tank.
+
+### Several people at the glass (2026-12-29)
+
+Jeremy asked what the tank can do when two people show up: tell him who they are; hold on to the first person and not lose them when somebody else arrives; and, if it could be done without anything extreme, understand two different people and talk to both.
+
+**What it did before.** It already stayed with whoever came first. But a second face made it stop using anyone's name (the character was told it did not know who it was talking with), the second person was not shown anywhere, and three things went wrong with two enrolled people:
+
+- **The second person was ignored when the first stepped away.** For up to 8 seconds the tank went on holding the first person, and anything the second said was answered as if the first had said it, under the first person's name and memory.
+- **A child beside an adult was spoken to as an adult,** and nothing went into the day's log, because with company nobody was taken to be the speaker.
+- **Only the first person's look counted.** If they turned away while the other faced the tank and spoke, the sentence was dropped.
+
+**How it works now** (`stepAttention`, `companionsOf` and `judgeUtterance` in `fishtalk/handsFree.ts`).
+
+- **One person leads, and keeps the visit.** Whoever came first, or the nearer of two who arrive together. Someone else arriving never takes the visit from them.
+- **Others the tank can name are at the glass with them.** Once recognised for 0.6 seconds (one odd frame is not a person), and for 8 seconds after they were last seen, so a turned head does not make them come and go. Time a character spends answering is not counted.
+- **If the one who leads steps away, someone who was with them carries the visit on.** After 2.5 seconds out of view, if one of the others is in view. The microphone stays open and the same character stays at the glass. The one who stepped away is still counted as there for 8 seconds, and is with the others again when they come back.
+- **Either of them looking at the tank is enough** for a sentence to be answered.
+- **The character is told who is there.** The page sends the names with the sentence (`present`, and `strangers` when a face it cannot name is there too); the Worker builds the instruction (`buildFishSystemPrompt` in `worker/src/fishTalk.ts`): these people are at the glass together, you cannot tell which of them spoke, talk to them together and use only these names. With one known person beside someone unknown, it may use the known name and must not guess the other.
+- **It still cannot tell which of them spoke.** There is one microphone. So personal memory stays out of it, as decided on 2026-12-28: a group shares one short thread, apart from anyone's own.
+- **Any child at the glass** makes the character speak as to a child, and the exchange goes into the day's log on the tablet, filed as "Quinn (with Dad)" because the words may be either's (`kidLogLabel`).
+- **A face with no name counts as someone else only in a frame that also has the lead person's own face in it.** By itself it may be that person with a turned head.
+- **The mark shows a letter for each.** `DQ` is Dad with Quinn, `D?` is Dad with someone the tank cannot name. The first letter is whoever leads. Each letter is faint while its person is looking away or out of view.
+
+The lab's hands-free mode follows the same rules and names who is in view in its readout.
+
+**Checked.** Unit tests on both sides (who is at the glass, one odd frame, the hold, handing the visit on and not on a glance, the returning person, someone only passing behind, either one facing, a nameless face, the mark's letters, the log label, the instruction for two, three, one-with-a-stranger and a child, and names kept to names). In the local tank in full screen, with a pretend camera showing one or two faces, a pretend microphone and real OpenAI calls:
+
+- Two enrolled faces: the mark read `DM`, the reply request named both, and the character answered "…How do the dishes look, Mom and Dad?", with sound measured at the output.
+- The second person left for a second and a half: their letter went faint and came back.
+- The one who led left: the other's letter moved to the front after about 2.5 seconds and the first went faint, then away at 8 seconds. The microphone was not asked for again and the mark never fell back to "watching".
+- An enrolled face beside one nobody is enrolled as: the mark read `D?`, and the reply request carried the one name and said someone else was there.
+
+**Not checked.** The kitchen tablet, or any real pair of faces: the pretend camera shows still pictures side by side. Two real people at different distances, a child's face low in the frame, and family members who look alike are the cases to watch. A child at the glass was tested by unit test only; no child is enrolled in the local browser. The holds (0.6, 2.5 and 8 seconds) are a first guess.
+
+**Not done.** Telling which of two people spoke. That needs either watching whose mouth moves or telling voices apart, and neither was tried.
 
 ### The open house (2026-12-28)
 
@@ -389,7 +424,7 @@ Continuous listening, automatic greetings, persistent personal histories, D1 cha
 | Worker logic | Routes with a stand-in AI binding: validation before any paid call, the daily limit, Workers AI and Claude reply paths, allowance errors, saved results. | `npm --workspace worker test` |
 | The daily cap | The limit's SQL run against real SQLite (D1 is SQLite): stops at the limit, restarts on a new UTC day, never over-counts with 25 calls at once. | same |
 | Page logic | Blind-round shuffling, loudness matching, WAV encoding, recognition decisions and approach scoring, memory isolation, who-is-speaking, targets, cost, the write-up, host detection. | `npm --workspace frontend test` |
-| Hands-free logic | Who is attended to, lingering and greeting, leaving, company, the facing rule, which fish was named, and the speech finder against quiet rooms, sentences, coughs, a dishwasher and a blender. | same (`fishtalk-handsfree.test.mjs`) |
+| Hands-free logic | Who is attended to, lingering and greeting, leaving, company, several people at the glass, the facing rule, which fish was named, and the speech finder against quiet rooms, sentences, coughs, a dishwasher and a blender. | same (`fishtalk-handsfree.test.mjs`) |
 | Real cloud calls | Voice → transcription round trip (word-perfect), character and memory conversations, the cap counting in D1. | The **Cloud check** button, or the page itself against a local Worker |
 | OpenAI, real calls | Hearing, a reply, a whole clip, a streamed line and a streamed one-call reply, through a local Worker with the real key: request shapes, timings, token counts and pitch. Then a typed turn each way in the browser. | Needs `OPENAI_API_KEY` in `worker/.dev.vars`; see "Measured against OpenAI" |
 | OpenAI stream logic | OpenAI's event stream read from pieces of any size, samples split across events, errors inside the stream, and the piece-by-piece resampler against resampling all at once. | `npm --workspace frontend test` (`fishtalk-openai-stream.test.mjs`) |

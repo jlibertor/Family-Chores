@@ -145,6 +145,8 @@ export const fishTalkLimits = {
   /** The same limit for a recording sent as plain bytes. */
   audioBytes: 1_050_000,
   speakerNameChars: 40,
+  /** How many people at the glass a reply may be told about. */
+  presentNames: 6,
   dailyCalls: 200,
   /** Characters of written direction for an OpenAI voice. */
   styleChars: 400,
@@ -359,6 +361,26 @@ export function cleanSpeakerName(value: unknown): string | null {
 }
 
 /**
+ * The people at the glass, as the page names them: each kept to a name's
+ * letters, nobody twice, and no more than a handful.
+ */
+export function cleanPresentNames(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  const names: string[] = [];
+  for (const entry of value) {
+    const name = cleanSpeakerName(entry);
+    if (!name || names.some((other) => other.toLowerCase() === name.toLowerCase())) continue;
+    names.push(name);
+    if (names.length >= fishTalkLimits.presentNames) break;
+  }
+  return names;
+}
+
+/** Names as they are said: "Dad", "Dad and Quinn", "Dad, Quinn and Mom". */
+const listNames = (names: readonly string[]): string =>
+  names.length <= 1 ? (names[0] ?? "") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+
+/**
  * The instructions a fish speaks under. Built here, not sent by the page, so
  * the browser can choose the fish and name the speaker but never rewrite the
  * rules.
@@ -372,14 +394,32 @@ export function buildFishSystemPrompt(
     overheard?: boolean;
     /** True when the page says the speaker is a child (anyone can be enrolled since 2026-12-28). */
     child?: boolean;
+    /**
+     * Several people at the glass, when the page cannot tell which of them
+     * spoke (2026-12-29): everyone it can name. Used only when no one
+     * speaker is given.
+     */
+    present?: unknown;
+    /** With `present`: someone the page cannot name is there too. */
+    strangers?: boolean;
   } = {},
 ): string {
   const character = fishCharacters[fish];
   const speaker = cleanSpeakerName(options.speaker);
+  const present = speaker ? [] : cleanPresentNames(options.present);
+  const together = present.length > 0;
   const who = speaker
     ? `You are talking with ${speaker}. Use their name now and then, not in every reply. ` +
       `${speaker} is the only name you have for them: never call them anything else.`
-    : "You don't know who you are talking with, so don't call them by any name. If it matters, ask who's there.";
+    : present.length > 1
+      ? `${listNames(present)} are at the glass together${options.strangers ? ", with someone you can't name" : ""}. ` +
+        "You can't tell which of them spoke, so talk to them together. Use a name when it is plain who you mean, " +
+        "or say their names together, now and then and not in every reply. These are the only names you have for them: " +
+        "never call them anything else."
+      : together
+        ? `${present[0]} is at the glass with someone you can't name, and you can't tell which of them spoke. ` +
+          `You may use ${present[0]}'s name now and then; never guess at the other's name.`
+        : "You don't know who you are talking with, so don't call them by any name. If it matters, ask who's there.";
   const bystanders = options.bystanders
     ? "\n- Other people are within earshot. Keep it general and don't bring up anything personal."
     : "";
@@ -388,9 +428,9 @@ export function buildFishSystemPrompt(
 
   // Talking to a child changes how to speak and what never to ask. It is one more rule, not a different character.
   const child = options.child
-    ? `\n- ${speaker ?? "This person"} is a child. Use simple words and short sentences. Never ask where they live, ` +
-      "where they go to school or anything else personal, and never ask them to keep a secret. If they sound worried, " +
-      "hurt or frightened, say kindly that they should tell a grown-up at home."
+    ? `\n- ${together ? "At least one of them" : (speaker ?? "This person")} is a child. Use simple words and short sentences. ` +
+      "Never ask where they live, where they go to school or anything else personal, and never ask them to keep a secret. " +
+      "If they sound worried, hurt or frightened, say kindly that they should tell a grown-up at home."
     : "";
   const others = FISH_IDS.filter((id) => id !== fish).map((id) => `${fishCharacters[id].name}, ${fishCharacters[id].known}`);
   // In hands-free mode the characters take turns, so what a tank-mate just said arrives in brackets.
@@ -424,7 +464,7 @@ export function buildFishSystemPrompt(
     [
       "What you know:",
       `- ${who}${child}`,
-      "- You know only what this person has told you in this conversation. If they ask about something they " +
+      `- You know only what ${together ? "these people have" : "this person has"} told you in this conversation. If they ask about something they ` +
         "haven't told you, say you don't know, in your own voice. Never guess, and never make up a fact about them.",
       "- If you can't tell what was said, ask them to say it again." + bystanders + overheard,
     ].join("\n"),
@@ -1102,6 +1142,8 @@ async function reply(body: Record<string, unknown>, env: FishTalkEnv, deps: Fish
   const speaker = typeof body.speaker === "string" ? body.speaker : null;
   const bystanders = body.bystanders === true;
   const child = body.child === true;
+  // In company the page says who is at the glass, since it cannot tell which of them spoke.
+  const together = { present: cleanPresentNames(body.present), strangers: body.strangers === true };
   const messages = toClaudeMessages(body.history, text, fish);
   const overheard = hasOverheardTurns(body.history, fish);
 
@@ -1113,12 +1155,12 @@ async function reply(body: Record<string, unknown>, env: FishTalkEnv, deps: Fish
     const voice = typeof spoken?.voice === "string" ? spoken.voice : "";
     const id = voice.startsWith(OPENAI_VOICE_PREFIX) ? voice.slice(OPENAI_VOICE_PREFIX.length) : "";
     if (!openai.voices.some((entry) => entry.id === id)) return fail(400, "Unknown voice.");
-    const system = buildFishSystemPrompt(fish, { speaker, bystanders, overheard, child, voiceStyle: cleanVoiceStyle(spoken?.style) });
+    const system = buildFishSystemPrompt(fish, { speaker, bystanders, overheard, child, ...together, voiceStyle: cleanVoiceStyle(spoken?.style) });
     const stream = await openai.replyStream({ system, messages, voice: id });
     return stream.ok ? eventStream(stream.body) : openAiFailed(stream);
   }
 
-  const system = buildFishSystemPrompt(fish, { speaker, bystanders, overheard, child });
+  const system = buildFishSystemPrompt(fish, { speaker, bystanders, overheard, child, ...together });
 
   const provider = chooseReplyProvider(env, body.provider);
   if (provider === "openai") return replyWithOpenAi(env, fish, system, messages, deps);

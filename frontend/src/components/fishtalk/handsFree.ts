@@ -109,6 +109,13 @@ export type HandsFreeConfig = {
   engagedFacingGraceMs: number
   /** Other people count as present for this long after they were last seen. */
   companyHoldMs: number
+  /**
+   * Someone else the tank can name must be recognised over this long before
+   * they count as being at the glass too: one odd frame is not a person.
+   */
+  companionSettleMs: number
+  /** Once they do, they count as still there for this long after they were last seen. */
+  companionHoldMs: number
   /** Whether to greet at all. */
   greet: boolean
 }
@@ -123,12 +130,23 @@ export const defaultHandsFreeConfig: HandsFreeConfig = {
   facingGraceMs: 1500,
   engagedFacingGraceMs: 6000,
   companyHoldMs: 2000,
+  companionSettleMs: 600,
+  companionHoldMs: 8000,
   greet: true,
+}
+
+/** Someone else the tank can name, at the glass with the person it is attending to. */
+export type Companion = {
+  /** When this sighting of them began. */
+  since: number
+  lastSeen: number
+  /** When they were last seen facing the tablet. 0 when never this sighting. */
+  lastFacing: number
 }
 
 /** What the fish are paying attention to. */
 export type Attention = {
-  /** The enrolled adult being attended to, or null when nobody is. */
+  /** The enrolled person being attended to, or null when nobody is. With several at the glass, the one who leads: whoever came first. */
   person: string | null
   /** When this visit began. */
   since: number
@@ -143,6 +161,10 @@ export type Attention = {
   steppedAt: number
   /** When anyone else was last in view. 0 when never this visit. */
   companyAt: number
+  /** When a face the tank cannot name was last in view beside them. 0 when never this visit. */
+  strangerAt: number
+  /** The other enrolled people at the glass with them, by name (Jeremy, 2026-12-29). */
+  companions: Record<string, Companion>
   greetedThisVisit: boolean
   /** When each person was last greeted, across visits. */
   lastGreeted: Record<string, number>
@@ -157,6 +179,8 @@ export const initialAttention = (): Attention => ({
   engaged: false,
   steppedAt: 0,
   companyAt: 0,
+  strangerAt: 0,
+  companions: {},
   greetedThisVisit: false,
   lastGreeted: {},
 })
@@ -167,20 +191,53 @@ export const engage = (attention: Attention): Attention => (attention.person ? {
 export type AttentionEvent =
   | { type: 'arrived'; name: string }
   | { type: 'greet'; name: string; company: boolean }
+  /** The one who led has stepped away and someone who was with them carries the visit on. */
+  | { type: 'handover'; from: string; to: string }
   | { type: 'left'; name: string }
 
+const settled = (companion: Companion, config: HandsFreeConfig) => companion.lastSeen - companion.since >= config.companionSettleMs
+
+/**
+ * The other people the tank can name who are at the glass with its person,
+ * in the order they came. Someone counts once they have been recognised for
+ * a moment, and for a while after they were last seen, so that a turned head
+ * does not make them come and go.
+ */
+export function companionsOf(attention: Attention, now: number, config: HandsFreeConfig = defaultHandsFreeConfig): string[] {
+  if (!attention.person) return []
+  return Object.entries(attention.companions)
+    .filter(([, companion]) => settled(companion, config) && now - companion.lastSeen <= config.companionHoldMs)
+    .sort((a, b) => a[1].since - b[1].since)
+    .map(([name]) => name)
+}
+
+/** Everyone at the glass the tank can name: its person first, then whoever is with them. */
+export const presentAt = (attention: Attention, now: number, config: HandsFreeConfig = defaultHandsFreeConfig): string[] =>
+  attention.person ? [attention.person, ...companionsOf(attention, now, config)] : []
+
+/** A face the tank cannot name is at the glass with them. */
+export const hasStranger = (attention: Attention, now: number, config: HandsFreeConfig = defaultHandsFreeConfig) =>
+  attention.strangerAt > 0 && now - attention.strangerAt <= config.companyHoldMs
+
 export const hasCompany = (attention: Attention, now: number, config: HandsFreeConfig = defaultHandsFreeConfig) =>
-  attention.companyAt > 0 && now - attention.companyAt <= config.companyHoldMs
+  (attention.companyAt > 0 && now - attention.companyAt <= config.companyHoldMs) || companionsOf(attention, now, config).length > 0
 
 /**
  * Feeds one frame's verdicts to the attention tracker.
  *
- * The fish attend to one enrolled adult at a time: whoever arrived first,
- * and the nearest if two arrive together. They stay with that person until
- * they have been out of view for a moment: a short moment for someone only
- * passing, a longer one for someone who has looked at the tablet long enough
- * to have the fish's attention, so that a glance away does not end the visit.
- * Faces that are not enrolled never start a visit; they only count as company.
+ * One enrolled person leads a visit: whoever arrived first, and the nearest
+ * if two arrive together. The fish stay with that person until they have
+ * been out of view for a moment: a short moment for someone only passing, a
+ * longer one for someone who has looked at the tablet long enough to have the
+ * fish's attention, so that a glance away does not end the visit. Someone
+ * else arriving never takes the visit from them.
+ *
+ * Other enrolled people who come up are at the glass with them (Jeremy,
+ * 2026-12-29: "hold on to the one person, and if somebody else shows up, it
+ * doesn't lose the primary"; and tell him who they are). If the one who
+ * leads steps away while one of the others is still in view, that one
+ * carries the visit on: nothing stops and starts. Faces that are not
+ * enrolled never start a visit; they only count as company.
  *
  * `busy` is true while a character is answering. Time spent listening to an
  * answer is not time spent away: the clocks that count a look away stand
@@ -199,15 +256,47 @@ export function stepAttention(
 
   if (busy && next.person && next.steppedAt > 0) {
     const answering = Math.max(0, now - next.steppedAt)
+    const later = (at: number) => (at > 0 ? Math.min(now, at + answering) : at)
     next.lastSeen = Math.min(now, next.lastSeen + answering)
-    if (next.lastFacing > 0) next.lastFacing = Math.min(now, next.lastFacing + answering)
+    next.lastFacing = later(next.lastFacing)
+    next.companions = Object.fromEntries(
+      Object.entries(next.companions).map(([name, companion]) => [
+        name,
+        { since: later(companion.since), lastSeen: later(companion.lastSeen), lastFacing: later(companion.lastFacing) },
+      ]),
+    )
   }
 
   const current = next.person ? enrolled.find((verdict) => verdict.name === next.person) : undefined
 
-  if (next.person && !current && now - next.lastSeen >= (next.engaged ? config.engagedLeaveGapMs : config.leaveGapMs)) {
-    events.push({ type: 'left', name: next.person })
-    next = { ...initialAttention(), lastGreeted: next.lastGreeted }
+  if (next.person && !current && now - next.lastSeen >= config.leaveGapMs) {
+    // Out of view for more than a glance. If someone who was with them is
+    // looking at the tank now, that one carries the visit on, and the one who
+    // stepped away is still counted as there for a while.
+    const heir = enrolled
+      .filter((verdict) => {
+        const companion = next.companions[verdict.name as string]
+        return companion !== undefined && settled({ ...companion, lastSeen: now }, config)
+      })
+      .sort((a, b) => b.size - a.size)[0]
+    if (heir) {
+      const name = heir.name as string
+      const { [name]: was, ...rest } = next.companions
+      events.push({ type: 'handover', from: next.person, to: name })
+      next = {
+        ...next,
+        person: name,
+        lastSeen: now,
+        lastFacing: was.lastFacing,
+        lookingSince: 0,
+        // The visit keeps the fish's attention only if this one has looked at the tank too.
+        engaged: next.engaged && (was.lastFacing > 0 || heir.facing),
+        companions: { ...rest, [next.person]: { since: next.since, lastSeen: next.lastSeen, lastFacing: next.lastFacing } },
+      }
+    } else if (now - next.lastSeen >= (next.engaged ? config.engagedLeaveGapMs : config.leaveGapMs)) {
+      events.push({ type: 'left', name: next.person })
+      next = { ...initialAttention(), lastGreeted: next.lastGreeted }
+    }
   }
 
   if (!next.person && enrolled.length > 0) {
@@ -221,9 +310,29 @@ export function stepAttention(
       lookingSince: nearest.facing ? now : 0,
       engaged: false,
       companyAt: 0,
+      strangerAt: 0,
+      companions: {},
       greetedThisVisit: false,
     }
     events.push({ type: 'arrived', name: nearest.name as string })
+  }
+
+  if (next.person) {
+    // Everyone else the tank can name in this frame is with them. A sighting
+    // that comes too long after the last one starts again from nothing.
+    const companions: Record<string, Companion> = {}
+    for (const [name, companion] of Object.entries(next.companions)) {
+      if (now - companion.lastSeen <= (settled(companion, config) ? config.companionHoldMs : config.lookGapMs)) companions[name] = companion
+    }
+    for (const verdict of enrolled) {
+      const name = verdict.name as string
+      if (name === next.person) continue
+      const known = companions[name]
+      companions[name] = known
+        ? { since: known.since, lastSeen: now, lastFacing: verdict.facing ? now : known.lastFacing }
+        : { since: now, lastSeen: now, lastFacing: verdict.facing ? now : 0 }
+    }
+    next.companions = companions
   }
 
   const seen = next.person ? enrolled.find((verdict) => verdict.name === next.person) : undefined
@@ -236,6 +345,9 @@ export function stepAttention(
       if (now - next.lookingSince >= config.engageMs) next.engaged = true
     }
     if (verdicts.length > 1) next.companyAt = now
+    // A face with no name counts as someone else only in a frame that also
+    // has their own face in it: by itself it may be them, with a turned head.
+    if (verdicts.some((verdict) => verdict.name === null)) next.strangerAt = now
 
     const lastGreeted = next.lastGreeted[seen.name as string] ?? Number.NEGATIVE_INFINITY
     if (
@@ -313,30 +425,36 @@ export type UtteranceVerdict = {
   /** Who the fish take the speaker to be. Null in company, when they cannot tell. */
   speaker: string | null
   company: boolean
+  /** Everyone at the glass the tank can name: the one who leads first. Empty when nobody is. */
+  present: string[]
+  /** A face the tank cannot name is there too. */
+  strangers: boolean
 }
 
 /**
  * Was something that was just said meant for the fish?
  *
- * Only while an enrolled adult is being attended to, and only if that adult
- * faced the tablet at some point from just before the speech began: a moment
- * before for someone only passing, several seconds for someone who has the
- * fish's attention, who may look away and go on talking. With other people in
- * view the fish still answer, but treat the speaker as unknown, because a
- * second face does not say who spoke.
+ * Only while an enrolled person is being attended to, and only if they, or
+ * someone the tank can name who is at the glass with them, faced the tablet
+ * at some point from just before the speech began: a moment before for
+ * someone only passing, several seconds once the visit has the fish's
+ * attention, when people may look away and go on talking. With other people
+ * in view the fish still answer, but treat the speaker as unknown, because a
+ * second face does not say who spoke; `present` says who it could have been.
  */
 export function judgeUtterance(
   attention: Attention,
   speech: { startedAt: number; endedAt: number },
   config: HandsFreeConfig = defaultHandsFreeConfig,
 ): UtteranceVerdict {
-  if (!attention.person) return { accept: false, reason: 'nobody', speaker: null, company: false }
+  if (!attention.person) return { accept: false, reason: 'nobody', speaker: null, company: false, present: [], strangers: false }
   const company = hasCompany(attention, speech.endedAt, config)
+  const others = companionsOf(attention, speech.endedAt, config)
+  const who = { company, present: [attention.person, ...others], strangers: hasStranger(attention, speech.endedAt, config) }
   const grace = attention.engaged ? config.engagedFacingGraceMs : config.facingGraceMs
-  if (attention.lastFacing < speech.startedAt - grace) {
-    return { accept: false, reason: 'not_facing', speaker: null, company }
-  }
-  return { accept: true, reason: 'ok', speaker: company ? null : attention.person, company }
+  const lastFacing = Math.max(attention.lastFacing, ...others.map((name) => attention.companions[name].lastFacing))
+  if (lastFacing < speech.startedAt - grace) return { accept: false, reason: 'not_facing', speaker: null, ...who }
+  return { accept: true, reason: 'ok', speaker: company ? null : attention.person, ...who }
 }
 
 // ------------------------------------------------------------ the microphone

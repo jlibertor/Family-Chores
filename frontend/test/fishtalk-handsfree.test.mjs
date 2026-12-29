@@ -3,10 +3,12 @@ import test from 'node:test'
 
 import {
   addressedFish,
+  companionsOf,
   defaultFacingDegrees,
   defaultHandsFreeConfig,
   greetingFor,
   hasCompany,
+  hasStranger,
   initialAttention,
   isFacing,
   judgeFaces,
@@ -15,6 +17,7 @@ import {
   micRefusedRetryMs,
   micRetryDue,
   micRetryMs,
+  presentAt,
   stepAttention,
   pickAttendant,
   whoAnswers,
@@ -175,6 +178,133 @@ test('a greeting given in company says so', () => {
   assert.equal(greet.company, true)
 })
 
+// ------------------------------------------------- several people at the glass
+
+/** As at the tank, where the fish never speak first. */
+const quiet = { ...defaultHandsFreeConfig, greet: false }
+
+/** The same faces in view from `from` for `ms`, a frame every 150 ms. */
+const steady = (from, ms, faces, busy = false) => Array.from({ length: Math.floor(ms / 150) + 1 }, (_, index) => [from + index * 150, faces, busy])
+
+test('someone else the tank knows who comes up is at the glass too, and the first person keeps the visit', () => {
+  const first = watch([[0, [jeremy()]], [300, [jeremy(), judy()]]])
+  // One frame is not yet a person.
+  assert.deepEqual(companionsOf(first.state, 300), [])
+
+  const { state, events } = watch(steady(600, 900, [jeremy(), judy()]), quiet, first.state)
+  assert.equal(state.person, 'Jeremy')
+  assert.deepEqual(companionsOf(state, 1500), ['Judy'])
+  assert.deepEqual(presentAt(state, 1500), ['Jeremy', 'Judy'])
+  assert.equal(hasCompany(state, 1500), true)
+  assert.equal(hasStranger(state, 1500), false)
+  assert.deepEqual(events, [])
+})
+
+test('one odd frame that looks like somebody else is not a person', () => {
+  const { state } = watch([[0, [jeremy()]], [150, [jeremy(), judy()]], ...steady(300, 3000, [jeremy()])])
+  assert.deepEqual(presentAt(state, 3300), ['Jeremy'])
+  assert.deepEqual(state.companions, {})
+})
+
+test('whoever is with them stays counted through a turned head, and is gone after a while', () => {
+  const together = watch(steady(0, 1500, [jeremy(), judy()]), quiet)
+  const hold = defaultHandsFreeConfig.companionHoldMs
+  const { state } = watch(steady(1650, hold - 500, [jeremy()]), quiet, together.state)
+  assert.deepEqual(presentAt(state, 1500 + hold - 350), ['Jeremy', 'Judy'])
+
+  const later = watch(steady(1650, hold + 600, [jeremy()]), quiet, together.state)
+  assert.deepEqual(presentAt(later.state, 1650 + hold + 600), ['Jeremy'])
+  assert.equal(hasCompany(later.state, 1650 + hold + 600), false)
+})
+
+test('when the one who leads steps away, whoever was with them carries the visit on', () => {
+  const together = watch(steady(0, 2100, [jeremy(), judy()]), quiet)
+  assert.equal(together.state.engaged, true)
+
+  // Jeremy walks off; Judy is still looking at the tank.
+  const { state, events } = watch(steady(2250, 3000, [judy()]), quiet, together.state)
+  assert.deepEqual(
+    events.map((event) => [event.type, event.from, event.to]),
+    [['handover', 'Jeremy', 'Judy']],
+  )
+  assert.ok(events[0].at >= 2100 + defaultHandsFreeConfig.leaveGapMs)
+  assert.equal(state.person, 'Judy')
+  assert.equal(state.engaged, true)
+  // The one who stepped away is still counted for a while, then not.
+  assert.deepEqual(presentAt(state, 5250), ['Judy', 'Jeremy'])
+  assert.deepEqual(presentAt(state, 2100 + defaultHandsFreeConfig.companionHoldMs + 100), ['Judy'])
+})
+
+test('a glance away by the one who leads does not hand the visit over', () => {
+  const together = watch(steady(0, 2100, [jeremy(), judy()]), quiet)
+  const { state, events } = watch(
+    [...steady(2250, defaultHandsFreeConfig.leaveGapMs - 400, [judy()]), ...steady(2250 + defaultHandsFreeConfig.leaveGapMs - 200, 600, [jeremy(), judy()])],
+    quiet,
+    together.state,
+  )
+  assert.deepEqual(events, [])
+  assert.equal(state.person, 'Jeremy')
+})
+
+test('when the one who stepped away comes back, they are with whoever carried on', () => {
+  const together = watch(steady(0, 2100, [jeremy(), judy()]), quiet)
+  const handed = watch(steady(2250, 3000, [judy()]), quiet, together.state)
+  const { state, events } = watch(steady(5400, 900, [jeremy(), judy()]), quiet, handed.state)
+  assert.deepEqual(events, [])
+  assert.deepEqual(presentAt(state, 6300), ['Judy', 'Jeremy'])
+})
+
+test('someone who only passed behind them does not inherit the fish\'s attention', () => {
+  // Judy crosses the kitchen without ever looking at the tank.
+  const together = watch(steady(0, 2100, [jeremy(), judy({ yaw: 70 })]))
+  const handed = watch(steady(2250, 2700, [judy({ yaw: 70 })]), quiet, together.state)
+  assert.equal(handed.state.person, 'Judy')
+  assert.equal(handed.state.engaged, false)
+  // So she is let go as someone only passing is.
+  const gone = watch(steady(5100, defaultHandsFreeConfig.leaveGapMs + 300, []), quiet, handed.state)
+  assert.deepEqual(gone.events.map((event) => [event.type, event.name]), [['left', 'Judy']])
+})
+
+test('when they all go, the visit ends as it does for one', () => {
+  const together = watch(steady(0, 2100, [jeremy(), judy()]), quiet)
+  const { state, events } = watch(steady(2250, defaultHandsFreeConfig.engagedLeaveGapMs + 300, []), quiet, together.state)
+  assert.deepEqual(events.map((event) => [event.type, event.name]), [['left', 'Jeremy']])
+  assert.equal(state.person, null)
+  assert.deepEqual(state.companions, {})
+})
+
+test('either of them facing the tank is enough for a sentence to be answered, and it says who was there', () => {
+  // Jeremy turns to the stove for ten seconds while Judy goes on looking at the tank.
+  const { state } = watch([...steady(0, 2100, [jeremy(), judy()]), ...steady(2250, 10_000, [jeremy({ yaw: 70 }), judy()])])
+  const verdict = judgeUtterance(state, { startedAt: 11_000, endedAt: 12_200 })
+  assert.deepEqual(verdict, { accept: true, reason: 'ok', speaker: null, company: true, present: ['Jeremy', 'Judy'], strangers: false })
+
+  // With neither of them looking, it is still ignored.
+  const away = watch([...steady(0, 2100, [jeremy(), judy()]), ...steady(2250, 10_000, [jeremy({ yaw: 70 }), judy({ yaw: -70 })])])
+  assert.equal(judgeUtterance(away.state, { startedAt: 11_000, endedAt: 12_200 }).reason, 'not_facing')
+})
+
+test('a face it cannot name is someone else only beside their own face', () => {
+  // Jeremy with his head turned may be a face without a name: that is not a second person.
+  const turned = watch([[0, [jeremy()]], ...steady(150, 900, [stranger()])])
+  assert.equal(hasStranger(turned.state, 1050), false)
+  assert.equal(hasCompany(turned.state, 1050), false)
+
+  const { state } = watch(steady(1200, 600, [jeremy(), stranger()]), quiet, turned.state)
+  assert.equal(hasStranger(state, 1800), true)
+  const verdict = judgeUtterance(state, { startedAt: 1300, endedAt: 1800 })
+  assert.deepEqual([verdict.speaker, verdict.company, verdict.present, verdict.strangers], [null, true, ['Jeremy'], true])
+  assert.equal(hasStranger(state, 1800 + defaultHandsFreeConfig.companyHoldMs + 1), false)
+})
+
+test('time spent listening to an answer is not time away for whoever is with them, either', () => {
+  const together = watch(steady(0, 1500, [jeremy(), judy()]), quiet)
+  // A long answer, with Judy turned to listen to Jeremy laughing.
+  const hold = defaultHandsFreeConfig.companionHoldMs
+  const { state } = watch(steady(1650, hold + 4000, [jeremy()], true), quiet, together.state)
+  assert.deepEqual(presentAt(state, 1650 + hold + 4000), ['Jeremy', 'Judy'])
+})
+
 // ------------------------------------------------ having the fish's attention
 
 /** Facing the tank from `from` for `ms`, a frame every 150 ms. */
@@ -253,7 +383,7 @@ test('time spent listening to an answer is not time spent away', () => {
 test('speech is answered only while an enrolled adult is attended to and facing the tablet', () => {
   const { state } = watch([[0, [jeremy()]], [1000, [jeremy()]], [2000, [jeremy()]]])
   const verdict = judgeUtterance(state, { startedAt: 1500, endedAt: 2600 })
-  assert.deepEqual(verdict, { accept: true, reason: 'ok', speaker: 'Jeremy', company: false })
+  assert.deepEqual(verdict, { accept: true, reason: 'ok', speaker: 'Jeremy', company: false, present: ['Jeremy'], strangers: false })
 
   assert.equal(judgeUtterance(initialAttention(), { startedAt: 0, endedAt: 900 }).reason, 'nobody')
 })

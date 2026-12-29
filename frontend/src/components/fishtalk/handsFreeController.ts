@@ -3,11 +3,13 @@
 // and the turn-taking. The decisions themselves are in handsFree.ts.
 
 import {
+  companionsOf,
   defaultFacingDegrees,
   defaultHandsFreeConfig,
   engage,
   handsFreeMaxMs,
   hasCompany,
+  hasStranger,
   initialAttention,
   initialGuestWatch,
   judgeFaces,
@@ -36,6 +38,12 @@ export type HandsFreeView = {
   /** They have the fish's attention, so a look away is forgiven for longer. */
   engaged: boolean
   company: boolean
+  /** The other people the camera can name who are at the glass with them, in the order they came. */
+  others: string[]
+  /** Those of them not facing the tablet in this frame: held on to, as their person is through a look away. */
+  othersAway: string[]
+  /** A face the camera cannot name is at the glass with them. */
+  strangers: boolean
   /** Someone the camera cannot name is facing the tablet, and nobody enrolled is being attended to. */
   guest: boolean
   micOpen: boolean
@@ -64,6 +72,9 @@ export const idleView = (): HandsFreeView => ({
   inView: false,
   engaged: false,
   company: false,
+  others: [],
+  othersAway: [],
+  strangers: false,
   guest: false,
   micOpen: false,
   micOpening: false,
@@ -80,10 +91,18 @@ export const idleView = (): HandsFreeView => ({
   error: '',
 })
 
+/**
+ * Who a sentence came from, as far as the camera can say. Alone, `speaker`
+ * is that person. In company nobody is presumed to have spoken: `speaker` is
+ * null, `present` names everyone at the glass the camera can name (the one
+ * who leads first), and `strangers` says a face it cannot name is there too.
+ */
+export type TurnContext = { speaker: string | null; company: boolean; present: string[]; strangers: boolean }
+
 export type HandsFreeDeps = {
   audio: () => Promise<AudioContext>
   greet: (name: string) => Promise<void>
-  turn: (utterance: HeardUtterance, context: { speaker: string | null; company: boolean }) => Promise<TurnOutcome>
+  turn: (utterance: HeardUtterance, context: TurnContext) => Promise<TurnOutcome>
   onView: (view: HandsFreeView) => void
   onMic: (open: boolean) => void
   /** Called when hands-free stops for any reason, including by itself. */
@@ -208,6 +227,9 @@ export class HandsFreeController {
     for (const event of events) {
       if (event.type === 'arrived') {
         this.show({ lastEvent: `${event.name} is here.` })
+      } else if (event.type === 'handover') {
+        // The microphone stays open: the visit carries on with whoever is still there.
+        this.show({ lastEvent: `${event.from} stepped away. ${event.to} is still here.` })
       } else if (event.type === 'left') {
         this.closeMic()
         this.show({ lastEvent: `${event.name} left.` })
@@ -242,12 +264,16 @@ export class HandsFreeController {
 
     const seen = state.person ? verdicts.find((verdict) => verdict.name === state.person) : undefined
     const levels = this.mic?.readout()
+    const others = companionsOf(state, now, this.config)
     this.show({
       person: state.person,
       facing: Boolean(seen?.facing),
       inView: Boolean(seen),
       engaged: state.engaged,
       company: hasCompany(state, now, this.config),
+      others,
+      othersAway: others.filter((name) => !verdicts.some((verdict) => verdict.name === name && verdict.facing)),
+      strangers: hasStranger(state, now, this.config),
       guest: state.person === null && verdicts.some((verdict) => verdict.name === null && verdict.facing),
       yaw: seen?.yaw ?? null,
       pitch: seen?.pitch ?? null,
@@ -370,7 +396,12 @@ export class HandsFreeController {
     this.attention = engage(this.attention)
     await this.takeTurn(async () => {
       this.show({ lastEvent: 'Heard something. Working on a reply.' })
-      const outcome = await this.deps().turn(utterance, { speaker: verdict.speaker, company: verdict.company })
+      const outcome = await this.deps().turn(utterance, {
+        speaker: verdict.speaker,
+        company: verdict.company,
+        present: verdict.present,
+        strangers: verdict.strangers,
+      })
       const counts = { ...this.view.counts }
       if (outcome === 'answered') counts.answered += 1
       if (outcome === 'no_words') counts.noWords += 1
