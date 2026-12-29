@@ -13,10 +13,12 @@
 
 import { hungryLineCue, hungryLines, hungryTiers, talkerIds, talkerNames, type HungryLineCueId } from './hungryLines.ts'
 import { guestHellos, helloCue, type HelloCueId } from './tankHellos.ts'
+import { smallTalkCue, smallTalkKinds, smallTalkLines, type SmallTalkCueId } from './tankSmallTalk.ts'
 
 export type TankCueId =
   | HungryLineCueId
   | HelloCueId
+  | SmallTalkCueId
   | 'tank-bubble'
   | 'phone-buzz'
   | 'feed-splash'
@@ -88,6 +90,22 @@ const helloCues: TankCue[] = talkerIds.map((talker) => ({
   lazy: true,
 }))
 
+/**
+ * The talking tank's recorded answers to small talk (tankSmallTalk.ts): a cue
+ * for each character and kind, one take for each line.
+ */
+const smallTalkCues: TankCue[] = talkerIds.flatMap((talker) =>
+  smallTalkKinds.map((kind) => ({
+    id: smallTalkCue(talker, kind),
+    label: `${talkerNames[talker]}: small talk (${kind})`,
+    when: 'Talking tank: someone says only a hello, how are you, thanks, goodbye or the like',
+    files: takes(smallTalkCue(talker, kind), smallTalkLines[talker][kind].length),
+    // Close to the live voice it stands in for, which is matched to an RMS of 0.1.
+    volume: 0.62,
+    lazy: true,
+  })),
+)
+
 export const tankCues: readonly TankCue[] = [
   { id: 'tank-bubble', label: 'Tank bubbles', when: 'Ambient, every few minutes', files: takes('aquarium-tank-bubble', 4), volume: 0.11 },
   { id: 'phone-buzz', label: 'Phone buzz', when: 'A text from Benny arrives', files: ['cell-phone-buzzing.mp3'], volume: 0.34 },
@@ -114,6 +132,7 @@ export const tankCues: readonly TankCue[] = [
   { id: 'rave-cheer', label: 'Rave cheer', when: 'The disco ball lights up', files: takes('rave-cheer', 4), volume: 0.45 },
   ...hungryLineCues,
   ...helloCues,
+  ...smallTalkCues,
 ]
 
 const cuesById = new Map<TankCueId, TankCue>(tankCues.map((cue) => [cue.id, cue]))
@@ -256,6 +275,42 @@ export type PlayTankCueOptions = {
  * Play one take of a cue. Never throws; a blocked or missing file is silent.
  * Returns which take was asked for (0-based), or null where there is no audio.
  */
+/**
+ * Resolves when the spoken line now playing has finished, or after `maxMs`,
+ * whichever is first. For a caller that must keep quiet (or keep a microphone
+ * shut) until a recorded line is over.
+ */
+export function lazyCueFinished(maxMs: number): Promise<void> {
+  return new Promise((resolve) => {
+    const audio = sharedAudio
+    if (!audio) {
+      resolve()
+      return
+    }
+    let done = false
+    const finish = () => {
+      if (done) return
+      done = true
+      audio.removeEventListener('ended', finish)
+      audio.removeEventListener('error', finish)
+      window.clearTimeout(timer)
+      resolve()
+    }
+    const timer = window.setTimeout(finish, maxMs)
+    audio.addEventListener('ended', finish)
+    audio.addEventListener('error', finish)
+  })
+}
+
+/** Cuts off the spoken line now playing, if there is one. */
+export function stopLazyCue() {
+  try {
+    sharedAudio?.pause()
+  } catch {
+    // Nothing was playing.
+  }
+}
+
 export function playTankCue(id: TankCueId, options: PlayTankCueOptions = {}): number | null {
   if (typeof Audio === 'undefined') return null
   const cue = tankCue(id)

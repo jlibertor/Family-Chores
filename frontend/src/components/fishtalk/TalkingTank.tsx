@@ -18,7 +18,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { householdClock, movingTalkers, nextHungryTalker, presentTalkers, type TalkerId } from '../aquarium/hungryLines.ts'
 import { helloCaption, helloCue } from '../aquarium/tankHellos.ts'
-import { playTankCue } from '../aquarium/tankSounds.ts'
+import { smallTalkCue, smallTalkKind, smallTalkLine } from '../aquarium/tankSmallTalk.ts'
+import { lazyCueFinished, playTankCue, stopLazyCue } from '../aquarium/tankSounds.ts'
 import { stageRestMs, tankStage } from '../aquarium/tankStage.ts'
 import { rememberInTank, rememberedByTank, type Memory } from './conversation.ts'
 import { fishNames, sanitizeVoiceSettings, type FishId, type VoiceSettings } from './fishVoices.ts'
@@ -42,6 +43,8 @@ import {
   tankMode,
   tankModeWatches,
   tankPauseMs,
+  tankRecordedSmallTalk,
+  tankSmallTalkMaxMs,
   tankSpeaksFirst,
   type TankDevice,
   type TankStatus,
@@ -235,8 +238,11 @@ export default function TalkingTank({
       let answering: FishId | null = null
       try {
         const heard = (await api.transcribe(encodeWav(utterance.samples, speechSampleRate), abort.signal)).text
-        // A cough or a clatter can reach here. Fewer than two words is not a question.
-        if (!heard || spokenWords(heard).length < 2) return 'no_words'
+        const small = tankRecordedSmallTalk ? smallTalkKind(heard) : null
+        // A cough or a clatter can reach here. Fewer than two words is not a
+        // question, unless it is plainly a hello. (Not a lone "bye" or
+        // "thanks": those are what hearing tends to make of a noise.)
+        if (!heard || (spokenWords(heard).length < 2 && small !== 'hi')) return 'no_words'
 
         // The one at the glass answers, unless another is asked for by name;
         // that one then comes to the middle and is the one being talked to.
@@ -250,6 +256,45 @@ export default function TalkingTank({
         const thread = context.company ? everyone : context.speaker
         const history = thread ? rememberedByTank(memoryRef.current, thread) : []
         const child = isChildName(participants, context.speaker)
+
+        /** What was said and answered goes into the short thread the characters share, and for a child into the day's log. */
+        const keep = (reply: string) => {
+          lastSpokeRef.current = fish
+          if (thread) memoryRef.current = rememberInTank(memoryRef.current, thread, fish, { heard, reply }, thread === everyone ? 6 : undefined)
+          // The day's talk with a child is kept on this tablet, for a parent to read behind the PIN.
+          if (child && context.speaker) {
+            try {
+              const day = householdClock(Date.now()).day
+              const log = addKidLogEntry(parseKidLog(window.localStorage.getItem(tankKidLogKey), day), day, {
+                at: Date.now(),
+                child: context.speaker,
+                heard,
+                fish: fishNames[fish],
+                reply,
+              })
+              window.localStorage.setItem(tankKidLogKey, JSON.stringify(log))
+            } catch {
+              // No storage here: the talk goes unrecorded, and still happens.
+            }
+          }
+        }
+
+        // Small talk ("hi", "how are you", "bye") is answered with one of the
+        // character's own recorded lines. No reply is asked of the AI.
+        if (small) {
+          const take = playTankCue(smallTalkCue(fish, small))
+          const line = take === null ? null : smallTalkLine(fish, small, take)
+          if (line) {
+            tankStage.take(fish)
+            say(`${fishNames[fish]}: “${line}”`, tankSmallTalkMaxMs)
+            await lazyCueFinished(tankSmallTalkMaxMs)
+            if (abort.signal.aborted) return 'failed'
+            say(`${fishNames[fish]}: “${line}”`, 3_000)
+            keep(line)
+            return 'answered'
+          }
+        }
+
         let started = false
         const outcome = await player.answer(
           (signal) =>
@@ -280,23 +325,7 @@ export default function TalkingTank({
         lastSpokeRef.current = fish
         if (reply) {
           say(`${fishNames[fish]}: “${reply}”`, 4_000)
-          if (thread) memoryRef.current = rememberInTank(memoryRef.current, thread, fish, { heard, reply }, thread === everyone ? 6 : undefined)
-          // The day's talk with a child is kept on this tablet, for a parent to read behind the PIN.
-          if (child && context.speaker) {
-            try {
-              const day = householdClock(Date.now()).day
-              const log = addKidLogEntry(parseKidLog(window.localStorage.getItem(tankKidLogKey), day), day, {
-                at: Date.now(),
-                child: context.speaker,
-                heard,
-                fish: fishNames[fish],
-                reply,
-              })
-              window.localStorage.setItem(tankKidLogKey, JSON.stringify(log))
-            } catch {
-              // No storage here: the talk goes unrecorded, and still happens.
-            }
-          }
+          keep(reply)
         }
         return started ? 'answered' : 'failed'
       } catch (error) {
@@ -373,6 +402,7 @@ export default function TalkingTank({
       controller.stop()
       abortRef.current?.abort()
       player.stop()
+      stopLazyCue()
       tankStage.leave()
       attendantRef.current = null
       // After this frame's work: the camera may be mid-analysis.

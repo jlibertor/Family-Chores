@@ -37,6 +37,7 @@ Built 2026-09-07 from Jeremy's first ElevenLabs batch (64 takes, 18 cues).
 | `tank-grumble` | 4 | mood table | **Not played since 2026-12-28.** Was: very hungry/starving vocal (65%), complaint the other 35% |
 | `voice-<character>-hungry` (six cues) | 4 each | 42% | A hungry tank: one character says a line, at most six times a day, 6 pm to 9 pm (set in Parent setup) |
 | `voice-<character>-urgent` (six cues) | 4 each | 42% | A very hungry or starving tank, on the same rule |
+| `voice-<character>-talk-<kind>` (42 cues) | 2 or 3 each | 62% | Talking tank: the answer to small talk (see "Small talk is answered from recordings") |
 | `hook-armed-dun` | 4 | 38% | A baited hook that can take a fish |
 | `fish-caught-oops` | 4 | 45% | The hook lifts a fish out |
 | `pearl-shimmer` | 4 | 42% | Tank surprise: disco pearl |
@@ -144,6 +145,33 @@ mermaid shimmer, the submarine's hatch clank (`playHatchClank()`, added 2026-09-
 and aft), the hatch countdown bells/ticks/chord, the disco ball drop, the charge blips, the
 rave track, and the seven shrimp tricks. `egg-crack` and
 `hatch-debut` respect the hatch 🔔 sound toggle like the rest of the ceremony.
+
+### Small talk is answered from recordings (2026-12-28)
+
+At the talking tank a spoken reply from the AI costs about a cent, and hearing the sentence
+costs a small fraction of that. Jeremy asked that hellos and how-are-yous not go through the
+AI at all. So once a sentence has been heard, `smallTalkKind` in
+`frontend/src/components/aquarium/tankSmallTalk.ts` decides whether the whole of it is small
+talk, and if it is, the character that would have answered plays one of its own recorded lines.
+
+- **Seven kinds:** a hello (`hi`), how are you (`how`), what's your name (`name`), what are
+  you doing (`doing`), thank you (`thanks`), I love you (`love`), goodbye or good night (`bye`).
+- **The whole sentence has to be small talk.** "Hi Benny!" is; "Hi Benny, why is the sky
+  blue?" goes to the AI. A hello followed by something else small ("Hi, how are you?") counts
+  as the something else. Names of the characters and padding words are ignored; a sentence
+  over nine words is never small talk.
+- **The lines:** 96, in the same file: for each character three hellos, three how-are-yous and
+  two of each other kind. They name nobody and state nothing a recording could get wrong.
+- **Playing one** is a tank sound cue, `voice-<character>-talk-<kind>`, take N being line N,
+  fetched when played like the other spoken lines. The same take is not played twice running.
+  The character takes the stage and wobbles for it, as for a live answer
+  (`TANK_CAST_AND_STAGE.md`); the exchange goes into the conversation's short memory, and into
+  the day's log for a child, exactly as a live one does.
+- **A lone "Hi"** is now answered. One-word sentences were ignored as noise before, and a lone
+  "bye" or "thanks" still is, because that is what hearing tends to make of a clatter.
+- **The switch** is `tankRecordedSmallTalk` in `frontend/src/components/fishtalk/tankTalk.ts`.
+- **Recording them:** `node scripts/generate-hungry-lines.mjs --set talk --out tmp/small-talk`,
+  then the level-matching script, as for the hungry lines below.
 
 ## Adding or replacing clips
 

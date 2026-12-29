@@ -69,6 +69,17 @@ export function openHouseEnds(until: number): string {
  */
 export const tankSpeaksFirst: boolean = false
 
+/**
+ * Whether small talk is answered from recordings (aquarium/tankSmallTalk.ts).
+ * On (Jeremy, 2026-12-28): a hello, "how are you", a thank-you and the like
+ * are heard, which costs a fraction of a cent, and answered with one of the
+ * character's own recorded lines, with no reply asked of the AI. Set to false
+ * and every sentence goes to the AI again.
+ */
+export const tankRecordedSmallTalk: boolean = true
+/** The longest a recorded answer is waited for before the microphone opens again. The longest of them is about seven seconds. */
+export const tankSmallTalkMaxMs = 12_000
+
 /** How long the character at the glass stays after the last sign that its person is still there. */
 export const tankAttendHoldMs = 4_000
 /** How long it lingers once they have gone. */

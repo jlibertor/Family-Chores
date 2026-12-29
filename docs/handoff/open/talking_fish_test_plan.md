@@ -198,6 +198,22 @@ Jeremy, that evening: for the next 48 hours no time restrictions, and double the
 
 **Not checked.** None of this on the kitchen tablet. The open house through a real night. Whether leaving the tank is noticed promptly on real hardware (the pretend camera never walks away).
 
+### Small talk from recordings (2026-12-28)
+
+Jeremy asked how the cost could come down: hellos and how-are-yous should not need the AI at all.
+
+- **Where the money goes.** Nothing the fish say unprompted costs anything (the hungry lines are recordings, and the greeting is gone). A sentence someone speaks costs two calls: hearing it (a small fraction of a cent) and the spoken reply (about a cent).
+- **What changed.** After a sentence is heard, the tablet checks whether all of it is small talk: a hello, how are you, what's your name, what are you doing, thank you, I love you, goodbye. If so, the character that would have answered plays one of its own recorded lines and no reply is asked for. Anything else goes to the AI as before. The rule and the 96 lines are in `frontend/src/components/aquarium/tankSmallTalk.ts`; `docs/features/TANK_SOUNDS.md` has the detail. `tankRecordedSmallTalk` in `fishtalk/tankTalk.ts` switches it off.
+- **Still paid:** hearing every sentence, because that is how the tablet finds out what was said. Recognising speech on the tablet itself would remove that too; it was not tried, since it is unreliable in kiosk browsers and the saving is small.
+- **A lone "Hi"** is answered now; before, a one-word sentence was dropped as noise.
+- **The lab is unchanged:** its hands-free mode still sends everything to the AI, so voices and replies can be judged there.
+
+**Recording them** cost about $1.17 of OpenAI credit, once. Of the 96, 92 were heard back word for word at the first pass; two differed only in how a word is written ("anytime"); two were reworded and recorded again (Gus had read his stage direction aloud in one, and the crab's "Busy!" was heard as something else).
+
+**Checked (2026-12-28).** Unit tests for the rule (what is and is not small talk) and for every line having its clip. In a desktop browser with a pretend camera and microphone against a local Worker: "Hi! How are you?" was heard, no reply was asked for, and the character at the glass (the crab that time) played its recorded answer 1.3 seconds after the sentence ended, wobbling while it played; a real question straight afterwards went to the AI and was answered live by the same character.
+
+**Not checked.** Nobody has listened to the 96 clips. Their loudness next to the live voice is set by calculation, not by ear. None of it has run on the kitchen tablet.
+
 ## OpenAI as a second cloud (added 2026-12-28)
 
 Jeremy has unused OpenAI API credit and asked whether the fish could run on it, after the Cloudflare allowance ran out on the first day. The Worker now has an OpenAI path for all three paid calls (`worker/src/fishTalkOpenAi.ts`). It is dormant until an `OPENAI_API_KEY` Worker secret exists. The secret was added to production on 2026-12-28, and every call below was then run against OpenAI itself (see "Measured against OpenAI").

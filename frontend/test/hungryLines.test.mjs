@@ -80,7 +80,8 @@ test('each cue is one character and tier, with a clip on disk for every line', (
     }
   }
   // Twelve hungry cues and the six hello cues.
-  assert.equal(tankCues.filter((cue) => cue.lazy).length, 18)
+  // 12 hungry cues, 6 hellos, and the 42 small-talk cues (tankSmallTalk.ts).
+  assert.equal(tankCues.filter((cue) => cue.lazy).length, 60)
 })
 
 test("each character has two short hellos for a guest, recorded, with the speaker's name on the caption", () => {

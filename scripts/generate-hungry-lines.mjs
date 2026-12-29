@@ -1,9 +1,11 @@
 #!/usr/bin/env node
 // Records the tank's spoken lines in each character's voice: what a hungry
-// tank says, and the hello the talking tank gives a guest.
+// tank says, the hello the talking tank can give a guest, and the answers to
+// small talk ("hi", "how are you") that the talking tank plays in place of
+// asking the AI.
 //
 // The lines live in frontend/src/components/aquarium/hungryLines.ts (and
-// tankHellos.ts) and the
+// tankHellos.ts, tankSmallTalk.ts) and the
 // voices in frontend/src/components/fishtalk/fishVoices.ts (each character's
 // OpenAI voice, its written direction, and the speed-and-pitch lift the lab
 // plays it with). This asks the talking fish lab's own `speak` route for
@@ -21,10 +23,11 @@
 //   LAB_API_BASE   the Worker, default http://127.0.0.1:8787
 //   LAB_PIN        its parent PIN (never printed)
 //   --out <dir>    where the takes go, default tmp/hungry-lines (git-ignored)
-//   --set s        which lines: hungry, hello, or all (the default)
+//   --set s        which lines: hungry, hello, talk (small-talk answers), or all (the default)
 //   --only a,b     only these characters, e.g. --only gus,crab
-//   --redo a:t:n   only these lines, e.g. --redo benny:urgent:2,crab:hello:1
-//                  (character:tier:number, where a hello's tier is "hello");
+//   --redo a:t:n   only these lines, e.g. --redo benny:urgent:2,crab:hello:1,gus:how:3
+//                  (character:tier:number, where a hello's tier is "hello" and
+//                  a small-talk answer's is its kind: hi, how, name, ...);
 //                  the other takes are left as they are
 //   --tries <n>    attempts per line, default 4. The clearest attempt is kept.
 
@@ -37,6 +40,7 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const load = (path) => import(pathToFileURL(join(root, path)).href)
 const { hungryLines, hungryLineCue, hungryTiers, talkerIds, talkerNames } = await load('frontend/src/components/aquarium/hungryLines.ts')
 const { guestHellos, helloCue } = await load('frontend/src/components/aquarium/tankHellos.ts')
+const { smallTalkCue, smallTalkKinds, smallTalkLines } = await load('frontend/src/components/aquarium/tankSmallTalk.ts')
 const { defaultVoiceSettings } = await load('frontend/src/components/fishtalk/fishVoices.ts')
 
 const argument = (name, fallback) => {
@@ -55,6 +59,10 @@ const base = (process.env.LAB_API_BASE ?? 'http://127.0.0.1:8787').replace(/\/$/
 const pin = process.env.LAB_PIN
 if (!pin) {
   console.error('Set LAB_PIN to the parent PIN of the Worker at ' + base)
+  process.exit(2)
+}
+if (!['all', 'hungry', 'hello', 'talk'].includes(set)) {
+  console.error('--set takes hungry, hello, talk or all')
   process.exit(2)
 }
 
@@ -113,9 +121,11 @@ let made = 0
 const unclear = []
 
 /** Every cue to record for a character: its name in --redo, the cue's folder, and the lines. */
+const wanted = (name) => set === 'all' || set === name
 const cuesFor = (talker) => [
-  ...(set === 'hello' ? [] : hungryTiers.map((tier) => ({ tier, cue: hungryLineCue(talker, tier), lines: hungryLines[talker][tier] }))),
-  ...(set === 'hungry' ? [] : [{ tier: 'hello', cue: helloCue(talker), lines: guestHellos[talker] }]),
+  ...(wanted('hungry') ? hungryTiers.map((tier) => ({ tier, cue: hungryLineCue(talker, tier), lines: hungryLines[talker][tier] })) : []),
+  ...(wanted('hello') ? [{ tier: 'hello', cue: helloCue(talker), lines: guestHellos[talker] }] : []),
+  ...(wanted('talk') ? smallTalkKinds.map((kind) => ({ tier: kind, cue: smallTalkCue(talker, kind), lines: smallTalkLines[talker][kind] })) : []),
 ]
 
 for (const talker of talkers) {
