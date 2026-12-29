@@ -35,7 +35,7 @@ Everything lives in one plain panel, **Parent → Talking fish lab**, behind the
 - **Tablet** section: browser or kiosk host, secure context, camera and mic permission, speaker test tone, voice count, GPU, and live lux or "Unavailable".
 - **A blocked camera or microphone says where the switch is.** A browser that has a device blocked refuses at once without asking, so pressing "Try the camera" used to look as if it did nothing. Each Try button now shows its result under it with the time, and a blocked device shows the steps for whatever is showing the page: Fully Kiosk's Web Content Settings, Chrome's site permissions on Android, or Site settings in Chrome or Edge on a computer. A browser built into another app (a preview pane, for one) never allows either, and the page cannot tell that apart from an ordinary block, so the computer wording says to open the page in Chrome or Edge itself.
 - **Cloud check** (in the Tablet section): one tap that speaks a line with the cloud voice, feeds that audio straight to transcription, compares what came back, and asks a fish for a reply. It needs no microphone or speaker, so a pass means any trouble in the conversation test is the mic or the room. Run it first on the tablet. It uses 3 of the day's calls.
-- **Who is taking part** (in the Tablet section): the adults from Family members, each with a box for the name the fish should use. If the chore list says "Dad", put "Jeremy" here before enrolling or scoring anything, because results are filed under these names.
+- **Who is taking part** (in the Tablet section): everyone in Family members, adults and children, each with a box for the name the fish should use, plus anyone else added there by name (see "Anyone can be enrolled"). If the chore list says "Dad", put "Jeremy" here before enrolling or scoring anything, because results are filed under these names.
 
 ## 1. Voices
 
@@ -71,7 +71,7 @@ Everything lives in one plain panel, **Parent → Talking fish lab**, behind the
 
 After the first trial Jeremy asked for the fish to respond to who is there instead of to a button. It is a mode on the Conversation tab, **Start hands-free**, and it is still a lab experiment behind the parent PIN.
 
-- **Only enrolled adults.** The fish do nothing until the camera recognises an enrolled adult. Faces that are not enrolled never start anything; they only count as company.
+- **Only enrolled people.** The fish do nothing until the camera recognises someone who is enrolled. That was adults only at first; since 2026-12-28 anyone can be enrolled, children included. Faces that are not enrolled never start anything; they only count as company.
 - **Greeting.** An enrolled adult who faces the tank for about three seconds gets a hello from Benny by name, once per visit and not again for ten minutes. It can be switched off.
 - **Listening.** While that adult is in view the microphone is open and the tablet finds sentences by itself. A sentence is sent for a reply only if the adult faced the tablet as it began; otherwise it is dropped on the tablet and nothing is sent. The tolerance (28° by default) is a slider.
 - **Which character.** One that is named answers ("Pufferfish, …"). Otherwise they take turns, going round the tank from whoever spoke last (see "Six characters").
@@ -125,6 +125,22 @@ They separate on pace and liveliness more than on pitch: two quick ones (Benny b
 **The tank itself now uses these voices**, for one thing: when it is hungry a character says a short recorded line where the fish used to cry. Recorded once from the lab's `speak` route, so the tank still makes no cloud calls; see `docs/features/TANK_SOUNDS.md`, "A hungry tank asks in words".
 
 A hands-free style run with real replies (one person, one thread, six sentences, one of them naming Sheldon) went round Pufferfish, Gus, Sheldon, Crab, Jellyfish, Benny, each in its own manner and each following the thread. Turn-taking itself has not been run with a camera and microphone: the rule and the shared thread are unit-tested, and a typed turn with Gus was run in the browser (first word after 0.9 s).
+
+## Anyone can be enrolled (added 2026-12-28)
+
+The lab first offered enrolment only to family members marked as adults, which in this household meant two people. Jeremy asked to be able to add anyone the tablet should recognise, having also decided that the planned self-running tank should talk to the children.
+
+- **Who is on the list.** Every active family member, adult or child, and anyone added by name under **Who is taking part** on the Tablet tab: a grandparent, a sitter, a friend. Each added person is marked adult or child. Up to twelve can be added; they are kept in that browser only (`fishtalk.extra-people.v1`), like the face profiles.
+- **Everyone on the list can be enrolled and chosen as the speaker**, and hands-free mode reacts to any of them once enrolled.
+- **Only adults score.** The blind round's listeners, the voice ratings, "How was it?" and the scorecard are still read against the adults (family adults and added adults).
+- **A child's enrolment is a parent's decision.** The consent step says so and its button reads "I am <name>'s parent and I agree". What is stored is the same as for an adult: numbers describing the face, on that tablet only, for up to 30 days, deletable with Forget profile.
+- **The characters are told when they are talking to a child.** The page sends `child: true` with the reply request for a speaker who is a child, and the Worker adds one rule to the character's instructions: simple words and short sentences, never ask where they live or go to school or anything else personal, never ask them to keep a secret, and if they sound worried, hurt or frightened, say kindly to tell a grown-up at home. The character itself does not change.
+- **Removing an added person deletes their face profile too.**
+- **Two people never share a name.** If a rename would give two people the same lab name, the first keeps it and the other is left off the list until one is renamed.
+
+What this does not change: a child's spoken sentences go to OpenAI for hearing and the reply exactly as an adult's do, and nothing said is saved. OpenAI's current data-retention terms for the API have not been checked for this project. Recognition has still not been measured on real faces, and children are the harder case: siblings resemble each other and a child can resemble a parent. Run a marked recognition round with the children enrolled before trusting names in hands-free mode.
+
+Checked in a desktop browser: the family's children appeared on the list, a grandparent and a child were added by name, a duplicate name was refused, all of them were offered for enrolment and as speakers, the ratings stayed with the adults, and a typed turn from a child carried `child: true` and got a simple answer from Benny. Not checked: enrolling a real child's face.
 
 ## OpenAI as a second cloud (added 2026-12-28)
 
@@ -192,7 +208,7 @@ Real calls through a local Worker on Jeremy's PC, with the same code that is dep
 
 The scorecard is saved with the household a few seconds after each change so the results of a trial run on the kitchen tablet can be read from any device: **Parent → Talking fish lab → Results → Show the saved results**. It holds tallies, ratings, timings and typed notes only. No transcript, recording, picture or face descriptor is ever in it; a test asserts that a turn record has no field that could hold words.
 
-No schema changes, no new tables, no persistent personal history. The lab uses two rows of the existing `app_settings` table (`fish_talk_usage`, `fish_talk_results`). Children are not enrolled: enrollment is offered only for members marked as adults.
+No schema changes, no new tables, no persistent personal history. The lab uses two rows of the existing `app_settings` table (`fish_talk_usage`, `fish_talk_results`). Children were not enrolled at first. Since 2026-12-28 they can be, at a parent's decision: see "Anyone can be enrolled".
 
 ## To check on the actual tablet
 
