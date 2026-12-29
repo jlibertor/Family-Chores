@@ -286,6 +286,34 @@ export function judgeUtterance(
   return { accept: true, reason: 'ok', speaker: company ? null : attention.person, company }
 }
 
+// ------------------------------------------------------------ the microphone
+
+/**
+ * Why the open microphone is not on. `audio`: the browser has not let this
+ * page start sound yet, which a touch on the page cures. `refused`: the
+ * microphone itself could not be had (blocked, missing, in use).
+ */
+export type MicProblem = '' | 'audio' | 'refused'
+
+/** How long before the microphone is tried again while its person is still there. */
+export const micRetryMs = 4_000
+/** A refusal is not likely to change by itself, so it is asked about less often. */
+export const micRefusedRetryMs = 20_000
+
+/**
+ * Whether to try opening the microphone now. One try at a time, with a gap
+ * between tries: a try that fails must not leave the fish deaf for the rest of
+ * the visit, and must not hammer the browser either. `triedAt` is when the
+ * last try began (negative infinity when there has been none this visit).
+ */
+export function micRetryDue(
+  mic: { wanted: boolean; open: boolean; opening: boolean; triedAt: number; problem: MicProblem },
+  now: number,
+): boolean {
+  if (!mic.wanted || mic.open || mic.opening) return false
+  return now - mic.triedAt >= (mic.problem === 'refused' ? micRefusedRetryMs : micRetryMs)
+}
+
 // ------------------------------------------------------------------- the fish
 
 /**

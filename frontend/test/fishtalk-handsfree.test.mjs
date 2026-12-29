@@ -11,6 +11,9 @@ import {
   isFacing,
   judgeFaces,
   judgeUtterance,
+  micRefusedRetryMs,
+  micRetryDue,
+  micRetryMs,
   stepAttention,
   pickAttendant,
   whoAnswers,
@@ -446,4 +449,22 @@ test('who comes up to the glass is random, and not the same one twice running', 
   // One character in the tank comes every time; none, and nobody comes.
   assert.equal(pickAttendant(['crab'], 'crab', 0.4), 'crab')
   assert.equal(pickAttendant([], null, 0.4), null)
+})
+
+test('a microphone that did not open is tried again while its person is still there', () => {
+  const never = Number.NEGATIVE_INFINITY
+  const mic = (change = {}) => ({ wanted: true, open: false, opening: false, triedAt: never, problem: '', ...change })
+  // The first try of a visit is at once.
+  assert.equal(micRetryDue(mic(), 1_000), true)
+  // Not wanted (nobody enrolled is here), already open, or a try already under way: nothing to do.
+  assert.equal(micRetryDue(mic({ wanted: false }), 1_000), false)
+  assert.equal(micRetryDue(mic({ open: true }), 1_000), false)
+  assert.equal(micRetryDue(mic({ opening: true }), 1_000), false)
+  // A try that failed is made again after a gap, not on every camera frame.
+  assert.equal(micRetryDue(mic({ triedAt: 1_000, problem: 'audio' }), 1_000 + micRetryMs - 1), false)
+  assert.equal(micRetryDue(mic({ triedAt: 1_000, problem: 'audio' }), 1_000 + micRetryMs), true)
+  // A refusal is asked about less often: it will not change by itself.
+  assert.ok(micRefusedRetryMs > micRetryMs)
+  assert.equal(micRetryDue(mic({ triedAt: 1_000, problem: 'refused' }), 1_000 + micRetryMs), false)
+  assert.equal(micRetryDue(mic({ triedAt: 1_000, problem: 'refused' }), 1_000 + micRefusedRetryMs), true)
 })

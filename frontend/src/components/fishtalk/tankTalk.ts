@@ -63,11 +63,22 @@ export function openHouseEnds(until: number): string {
 /**
  * Whether the fish speak before they are spoken to. Off (Jeremy, 2026-12-28):
  * when the tank recognises someone, one of the characters swims up to the
- * glass and waits, and says nothing unless it is spoken to. Someone the tank
- * cannot name gets the same silent visit. Set to true and the greeting by name
- * and the recorded hello for guests come back.
+ * glass and waits, and says nothing unless it is spoken to. Set to true and
+ * the greeting by name and the recorded hello for guests come back.
  */
 export const tankSpeaksFirst: boolean = false
+
+/**
+ * Whether a character also comes up for someone the tank cannot name. Off
+ * (2026-12-28, the same night it was tried): a character at the glass means
+ * "I am listening to you", and the tank never listens to someone it cannot
+ * name. With this on, a person the camera failed to recognise (a dark
+ * kitchen is enough) got a character that came up and then ignored
+ * everything said to it, which looked exactly like a broken tank. Off, the
+ * character comes up only once the microphone is open for a recognised
+ * person, and the mark says why when it is not.
+ */
+export const tankGuestVisits: boolean = false
 
 /**
  * Whether small talk is answered from recordings (aquarium/tankSmallTalk.ts).
@@ -101,7 +112,7 @@ export const tankGuestLook = { lingerMs: 2_500, dropMs: 1_500, againMs: 8_000 }
  *   closed     outside the talking hours: camera and microphone off
  *   unready    the server has no OpenAI key
  *   paused     someone tapped the mark to pause it
- *   recorded   over the day's cap: microphone closed. A character still comes up to look.
+ *   recorded   over the day's cap: nothing is listened to until tomorrow
  *   live       watching, listening and answering
  */
 export type TankMode = 'revoked' | 'offline' | 'starting' | 'closed' | 'unready' | 'paused' | 'recorded' | 'live'
@@ -123,8 +134,12 @@ export function tankMode(input: {
   return 'live'
 }
 
-/** Whether the camera should be on in this mode. It is on only to notice who is there, or to listen. */
-export const tankModeWatches = (mode: TankMode): boolean => mode === 'live' || mode === 'recorded'
+/**
+ * Whether the camera should be on in this mode: only while there is something
+ * it is for. Over the day's cap that is a hello (where the fish speak first)
+ * or a visit to a guest; with neither, the camera is let go.
+ */
+export const tankModeWatches = (mode: TankMode): boolean => mode === 'live' || (mode === 'recorded' && (tankSpeaksFirst || tankGuestVisits))
 
 /** How long a tap on the mark pauses the tank. */
 export const tankPauseMs = 60 * 60 * 1000
@@ -140,7 +155,21 @@ export function clockLabel(clock: string): string {
 }
 
 /** What the tank is paying attention to right now, from the hands-free engine. */
-export type TankActivity = { person: string | null; micOpen: boolean; hearing: boolean; busy: boolean; needsTap: boolean; problem: string }
+export type TankActivity = {
+  person: string | null
+  micOpen: boolean
+  hearing: boolean
+  busy: boolean
+  /** The browser has not let this page start sound: nothing can be heard or said until it is touched. */
+  needsTap: boolean
+  problem: string
+  /** A face the camera cannot name is facing the tank. */
+  guest?: boolean
+  /** The microphone has been asked for and has not answered for a while: the browser is probably asking permission. */
+  micWaiting?: boolean
+  /** A few words about what just happened ("Didn't catch that"), shown for a moment. */
+  note?: string
+}
 
 /** The few words on the tank's mark, and whether it is worth a second look. */
 export function tankMarkText(mode: TankMode, status: TankStatus | null, activity: TankActivity): { text: string; alert: boolean } {
@@ -161,13 +190,33 @@ export function tankMarkText(mode: TankMode, status: TankStatus | null, activity
       break
   }
   if (activity.problem) return { text: activity.problem, alert: true }
-  if (activity.needsTap) return { text: 'Tap the tank once so the fish can talk', alert: true }
+  if (activity.needsTap) {
+    return { text: activity.person ? `Hi, ${activity.person}. Tap the tank once so the fish can hear you` : 'Tap the tank once so the fish can hear you', alert: true }
+  }
   if (activity.busy) return { text: 'Talking', alert: false }
   if (mode === 'recorded') return { text: tankSpeaksFirst ? 'Hellos only today' : 'Not listening until tomorrow', alert: false }
   if (activity.hearing) return { text: 'Listening…', alert: false }
-  if (activity.person) return { text: activity.micOpen ? `Hi, ${activity.person}. Listening` : `Hi, ${activity.person}`, alert: false }
+  if (activity.note) return { text: activity.note, alert: false }
+  if (activity.person) {
+    if (activity.micOpen) return { text: `Hi, ${activity.person}. Listening`, alert: false }
+    if (activity.micWaiting) return { text: `Hi, ${activity.person}. Allow the microphone on this tablet`, alert: true }
+    return { text: `Hi, ${activity.person}. One moment…`, alert: false }
+  }
+  // Seen, and not known: said so, because nothing else will happen for them.
+  if (activity.guest) return { text: "Someone is here, but I can't tell who", alert: false }
   return { text: 'Watching', alert: false }
 }
+
+/** How long the microphone may go unanswered before the mark says to allow it. */
+export const tankMicWaitMs = 5_000
+/** How long a note about what just happened stays on the mark. */
+export const tankNoteMs = 5_000
+/** What the mark says after something said to the tank went nowhere. */
+export const tankNotes = {
+  noWords: "Didn't catch that. Say it again",
+  lookedAway: 'Look at the tank when you talk to it',
+  failed: "Couldn't answer just then. Try again",
+} as const
 
 // ------------------------------------------------------- talk with children
 

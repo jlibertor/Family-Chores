@@ -23,10 +23,49 @@ export type OpenMic = {
   readout: () => { floor: number; threshold: number; speaking: boolean }
 }
 
-export async function openHandsFreeMic(context: AudioContext, onUtterance: (utterance: HeardUtterance) => void): Promise<OpenMic> {
+/**
+ * The browser has not let this page start sound, so an open microphone cannot
+ * be read. A page nobody has touched since it loaded can be in this state; a
+ * touch cures it.
+ */
+export class AudioBlockedError extends Error {
+  constructor() {
+    super('Sound has not started on this page yet. Touch the page once.')
+    this.name = 'AudioBlockedError'
+  }
+}
+
+/** How long the sound system is given to start before the try is given up. */
+const audioWaitMs = 2_500
+
+const within = <T>(work: Promise<T>, ms: number): Promise<T | null> =>
+  Promise.race([work, new Promise<null>((resolve) => window.setTimeout(() => resolve(null), ms))])
+
+/**
+ * Opens the microphone. `audio` hands over the page's sound system; it is
+ * asked for only once the microphone is recording, because a browser that
+ * will not start sound on an untouched page often will once the page is
+ * recording. If sound still has not started, the microphone is let go again
+ * and `AudioBlockedError` is thrown: nothing here waits for ever.
+ */
+export async function openHandsFreeMic(audio: () => Promise<AudioContext>, onUtterance: (utterance: HeardUtterance) => void): Promise<OpenMic> {
   const stream = await navigator.mediaDevices.getUserMedia({
     audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
   })
+
+  const context = await (async () => {
+    try {
+      const started = await within(audio(), audioWaitMs)
+      if (started && started.state !== 'running') await within(started.resume(), audioWaitMs)
+      return started
+    } catch {
+      return null
+    }
+  })()
+  if (!context || context.state !== 'running') {
+    stream.getTracks().forEach((track) => track.stop())
+    throw new AudioBlockedError()
+  }
 
   const collector = new UtteranceCollector(speechSampleRate)
   const frameSamples = Math.round((defaultVadConfig.frameMs / 1000) * speechSampleRate)

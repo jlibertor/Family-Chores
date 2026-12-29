@@ -180,10 +180,33 @@ Jeremy tried it on the tablet ("working really well") and asked for three change
 
 - **Nothing is said first.** No hello by name and no recorded hello. When the tank recognises someone enrolled, one of the characters that can get there (Benny, Pufferfish, the crab, the jellyfish, whichever live in the tank), picked at random and not the same one twice running, swims to the middle of the glass and waits. Speak to it and it answers; say nothing and it says nothing. It stays while the person stays and drifts off when they leave. `tankSpeaksFirst` in `fishtalk/tankTalk.ts` is the switch; set true, the greeting and the hellos come back.
 - **Who answers.** The character at the glass, for the whole visit. Naming another one ("Gus, …") switches to that one, which then is the one being talked to. This replaces "they take turns" at the tank; the lab's hands-free mode still takes turns.
-- **Guests** get the same silent visit: a character comes up to look, and stays while they stand there. The microphone stays closed for them, as before.
-- **Over the day's cap** the tank stops listening until the next day (the mark says so). A character still comes up to look.
+- **Guests** got the same silent visit that first evening. Taken out later the same night; see "A character at the glass means it is listening" below.
+- **Over the day's cap** the tank stops listening until the next day (the mark says so), and the camera is let go.
 - **The characters move.** Whoever is talking, or being talked to, floats to the middle; the others back away. See `docs/features/TANK_CAST_AND_STAGE.md`, which also covers the thinned-out tank and the danio school.
 - **Cost.** With the greeting gone, the only paid calls are the two per sentence someone speaks: hearing it, and the spoken reply (about a cent, nearly all of it the reply).
+
+### A character at the glass means it is listening (2026-12-28, late)
+
+Jeremy, at about 11 pm: in the lab everything works, and at the tank one fish comes forward when a person is recognised, but nothing happens when you talk.
+
+**What was found.** The build was not broken: the same night, with the tank asleep, a local tank with a pretend camera and microphone heard and answered. The live spend counter showed the tablet had last sent a sentence at 10:21 pm and none since, and about 10 cents of the $6 cap used. So the tablet was either not recognising him or not opening its microphone, and the tank gave no way to tell which, because of two faults in how it showed itself:
+
+- **A face the camera could not name got the same visit as a recognised one.** A character came up and stayed, with the microphone closed. In a dark kitchen (the sleeping tank lights a face far less than a white Parent page does) that is what a failed recognition looks like: a fish that comes up and ignores you.
+- **A microphone that did not open said nothing.** On a page nobody had touched since it loaded, asking the browser to start sound could wait for ever; the microphone was only asked for after that, so it was never asked for, and the "tap the tank once" hint depended on the same wait and never showed.
+
+Which of the two it was on the tablet is not known. Both are fixed, and the tank now says which it is.
+
+**How it works now.**
+
+- **A character comes up only when the microphone is open for a recognised person.** That is the whole meaning of a character at the glass. Nobody the camera cannot name is visited (`tankGuestVisits` in `fishtalk/tankTalk.ts` is off; the code for it is still there).
+- **The mark says why the tank is not listening.** *Someone is here, but I can't tell who* (a face, not recognised). *Hi, Dad. One moment…* (recognised, microphone opening). *Hi, Dad. Tap the tank once so the fish can hear you* (the browser will not start sound until the page is touched). *Hi, Dad. Allow the microphone on this tablet* (the browser's question has gone unanswered for five seconds). *Talking: the microphone is blocked on this tablet*. *Hi, Dad. Listening* is the only one that comes with a character.
+- **Something said that went nowhere gets a few words on the mark** for five seconds: *Didn't catch that. Say it again*, *Look at the tank when you talk to it* (speech dropped because nobody enrolled was facing it), *Couldn't answer just then. Try again*.
+- **The microphone is asked for first, and sound second**, because a browser that will not start sound on an untouched page often will once the page is recording. Nothing waits for ever: a try that fails lets the microphone go and is made again every four seconds while the person is still there (every twenty after a refusal), and at once when the tank is tapped.
+- **Over the day's cap the camera is off**, since there is nothing left for it to do.
+
+**Checked.** Unit tests (the mark's wording, the watch rule, when the microphone is tried again). In the local tank, asleep, with a pretend camera and microphone: recognised and listening, a character came up, a sentence was heard and answered; an unrecognised face got the "can't tell who" mark, no character, and the microphone was never asked for; with sound held back, the mark asked for a tap, no character came, and a tap opened the microphone and brought one up; a refused microphone and an unanswered one each gave their own mark and no character.
+
+**Not checked.** The kitchen tablet. Whether the dark is what stops it recognising him there: if the mark says "can't tell who" at night, the next step is light (the tank brightening when it sees a face), not thresholds.
 
 ### The open house (2026-12-28)
 

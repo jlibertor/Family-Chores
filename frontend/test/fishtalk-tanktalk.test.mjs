@@ -13,6 +13,8 @@ import {
   tankMarkText,
   tankMode,
   tankModeWatches,
+  tankGuestVisits,
+  tankNotes,
   tankPauseMs,
   openHouseEnds,
   tankAttendHoldMs,
@@ -63,15 +65,18 @@ test('the tank is in exactly one state, and the camera is on in only two of them
   // A key that no longer works beats everything.
   assert.equal(at({ revoked: true, pausedUntil: 2_000_000 }), 'revoked')
 
+  // The camera is on only while it is for something. Over the cap nothing is
+  // listened to and nobody is greeted, so it is let go.
   const watching = ['revoked', 'offline', 'starting', 'closed', 'unready', 'paused', 'recorded', 'live'].filter(tankModeWatches)
-  assert.deepEqual(watching, ['recorded', 'live'])
+  assert.deepEqual(watching, ['live'])
   assert.equal(tankPauseMs, 60 * 60 * 1000)
 })
 
 test('the mark says what the tank is doing in a few words', () => {
   const text = (mode, activity = {}, status = open) => tankMarkText(mode, status, { ...quiet, ...activity }).text
   assert.equal(text('live'), 'Watching')
-  assert.equal(text('live', { person: 'Max' }), 'Hi, Max')
+  // Recognised, and the microphone not open yet: it does not claim to be listening.
+  assert.equal(text('live', { person: 'Max' }), 'Hi, Max. One moment…')
   assert.equal(text('live', { person: 'Max', micOpen: true }), 'Hi, Max. Listening')
   assert.equal(text('live', { person: 'Max', micOpen: true, hearing: true }), 'Listening…')
   assert.equal(text('live', { person: 'Max', micOpen: true, busy: true }), 'Talking')
@@ -84,7 +89,8 @@ test('the mark says what the tank is doing in a few words', () => {
   assert.match(text('offline'), /cannot reach/)
   assert.match(text('unready'), /not set up/)
   // Something a person has to do comes before what the tank is doing.
-  assert.equal(text('live', { person: 'Max', needsTap: true }), 'Tap the tank once so the fish can talk')
+  assert.equal(text('live', { person: 'Max', needsTap: true }), 'Hi, Max. Tap the tank once so the fish can hear you')
+  assert.equal(text('live', { needsTap: true }), 'Tap the tank once so the fish can hear you')
   assert.equal(text('live', { needsTap: true, problem: 'Talking: the camera is blocked' }), 'Talking: the camera is blocked')
   assert.equal(tankMarkText('live', open, { ...quiet, needsTap: true }).alert, true)
   assert.equal(tankMarkText('live', open, quiet).alert, false)
@@ -175,6 +181,32 @@ test('guests are greeted at most once every ten minutes, whoever they are', () =
   // Eleven minutes after the first hello: a hello again, after the usual wait.
   const later = watchFor(30_000, [face(null)], { start: { ...first.state, since: null }, from: 11 * 60_000 })
   assert.deepEqual(later.hellos, [defaultGuestConfig.lingerMs])
+})
+
+test('when the tank is not listening, the mark says why instead of going quiet', () => {
+  const mark = (activity) => tankMarkText('live', open, { ...quiet, ...activity })
+  // A face the camera cannot name gets no character and no listening: the mark owns up to it.
+  assert.equal(mark({ guest: true }).text, "Someone is here, but I can't tell who")
+  assert.equal(mark({ guest: true }).alert, false)
+  // Someone recognised always comes before a stranger beside them.
+  assert.equal(mark({ person: 'Max', micOpen: true, guest: true }).text, 'Hi, Max. Listening')
+  // The browser is asking whether the microphone may be used, and nobody has answered.
+  assert.equal(mark({ person: 'Max', micWaiting: true }).text, 'Hi, Max. Allow the microphone on this tablet')
+  assert.equal(mark({ person: 'Max', micWaiting: true }).alert, true)
+  // Once the microphone is open, a late "waiting" is not believed.
+  assert.equal(mark({ person: 'Max', micOpen: true, micWaiting: true }).text, 'Hi, Max. Listening')
+  // Something said that went nowhere is answered on the mark, for a moment.
+  assert.equal(mark({ person: 'Max', micOpen: true, note: tankNotes.noWords }).text, tankNotes.noWords)
+  assert.equal(mark({ person: 'Max', micOpen: true, note: tankNotes.lookedAway }).text, tankNotes.lookedAway)
+  // What is happening now comes before what just happened.
+  assert.equal(mark({ person: 'Max', micOpen: true, hearing: true, note: tankNotes.noWords }).text, 'Listening…')
+  assert.equal(mark({ person: 'Max', micOpen: true, busy: true, note: tankNotes.failed }).text, 'Talking')
+  for (const text of Object.values(tankNotes)) assert.ok(text.length <= 40, `"${text}" fits on the mark`)
+})
+
+test('a character comes up only for someone the tank is listening to', () => {
+  // A character at the glass means "I am listening". Nobody the camera cannot name is listened to, so none comes for them.
+  assert.equal(tankGuestVisits, false)
 })
 
 test('the fish do not speak first, and a character stays up for a guest for as long as they stand there', () => {

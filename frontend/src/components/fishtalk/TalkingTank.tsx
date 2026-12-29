@@ -9,9 +9,11 @@
 // small mark and the words being said.
 //
 // The fish never speak first (tankTalk.ts, `tankSpeaksFirst`). When someone
-// is recognised one of the characters swims up to the glass and waits
-// (aquarium/tankStage.ts); speak to it and it answers; say nothing and it
-// says nothing.
+// is recognised and the microphone is open for them, one of the characters
+// swims up to the glass and waits (aquarium/tankStage.ts); speak to it and it
+// answers; say nothing and it says nothing. A character at the glass means
+// "I am listening": when the tank cannot listen, none comes, and the mark
+// says why.
 // (docs/handoff/open/talking_fish_test_plan.md, "The talking tank")
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -37,11 +39,15 @@ import {
   tankAttendHoldMs,
   tankGuestHoldMs,
   tankGuestLook,
+  tankGuestVisits,
   tankKidLogKey,
   tankLeaveMs,
   tankMarkText,
+  tankMicWaitMs,
   tankMode,
   tankModeWatches,
+  tankNoteMs,
+  tankNotes,
   tankPauseMs,
   tankRecordedSmallTalk,
   tankSmallTalkMaxMs,
@@ -97,6 +103,8 @@ export default function TalkingTank({
   const [caption, setCaption] = useState('')
   const [needsTap, setNeedsTap] = useState(false)
   const [problem, setProblem] = useState('')
+  const [note, setNote] = useState('')
+  const [micWaiting, setMicWaiting] = useState(false)
 
   const noLog = useCallback(() => {}, [])
   const { recognition, videoRef, canvasRef } = useRecognition(noLog)
@@ -111,6 +119,8 @@ export default function TalkingTank({
   const lastHelloRef = useRef<TalkerId | null>(null)
   const greetingCountRef = useRef(0)
   const captionTimerRef = useRef(0)
+  const noteTimerRef = useRef(0)
+  const lookedAwayRef = useRef(0)
   const abortRef = useRef<AbortController | null>(null)
   /** The character up at the glass, being talked to. */
   const attendantRef = useRef<FishId | null>(null)
@@ -146,6 +156,32 @@ export default function TalkingTank({
     window.clearTimeout(captionTimerRef.current)
     captionTimerRef.current = window.setTimeout(() => setCaption(''), holdMs)
   }, [])
+
+  /** A few words on the mark about something said to the tank that went nowhere, so it is not just silence. */
+  const flash = useCallback((text: string) => {
+    setNote(text)
+    window.clearTimeout(noteTimerRef.current)
+    noteTimerRef.current = window.setTimeout(() => setNote(''), tankNoteMs)
+  }, [])
+
+  /**
+   * Whether the browser will let this page make sound. A page nobody has
+   * touched may not be allowed to, and then asking never answers: so this
+   * gives up waiting, and takes no answer as "no".
+   */
+  const probeSound = useCallback(() => {
+    let settled = false
+    const settle = (blocked: boolean) => {
+      if (settled) return
+      settled = true
+      setNeedsTap(blocked)
+    }
+    window.setTimeout(() => settle(true), 1_500)
+    void player
+      .audio()
+      .then((audio) => settle(audio.state !== 'running'))
+      .catch(() => settle(true))
+  }, [player])
 
   const refresh = useCallback(async () => {
     try {
@@ -242,7 +278,10 @@ export default function TalkingTank({
         // A cough or a clatter can reach here. Fewer than two words is not a
         // question, unless it is plainly a hello. (Not a lone "bye" or
         // "thanks": those are what hearing tends to make of a noise.)
-        if (!heard || (spokenWords(heard).length < 2 && small !== 'hi')) return 'no_words'
+        if (!heard || (spokenWords(heard).length < 2 && small !== 'hi')) {
+          flash(tankNotes.noWords)
+          return 'no_words'
+        }
 
         // The one at the glass answers, unless another is asked for by name;
         // that one then comes to the middle and is the one being talked to.
@@ -327,9 +366,11 @@ export default function TalkingTank({
           say(`${fishNames[fish]}: “${reply}”`, 4_000)
           keep(reply)
         }
+        if (!started) flash(tankNotes.failed)
         return started ? 'answered' : 'failed'
       } catch (error) {
         closedMeanwhile(error)
+        if (!abort.signal.aborted) flash(tankNotes.failed)
         return 'failed'
       } finally {
         // Said, or not: it stops talking and stays to listen. Whether it then
@@ -337,7 +378,7 @@ export default function TalkingTank({
         if (answering && tankStage.current()?.talker === answering) tankStage.rest(stageRestMs)
       }
     },
-    [api, closedMeanwhile, participants, player, say, voices],
+    [api, closedMeanwhile, flash, participants, player, say, voices],
   )
 
   // The controller outlives renders, so it reaches the current callbacks through this.
@@ -352,10 +393,14 @@ export default function TalkingTank({
         audio: () => player.audio(),
         greet: (name) => latest.current.greet(name),
         turn: (utterance, context) => latest.current.turn(utterance, context),
-        hello: () => latest.current.hello(),
+        // Left out, nobody the camera cannot name is ever noticed.
+        hello: tankSpeaksFirst || tankGuestVisits ? () => latest.current.hello() : undefined,
         mayListen: () => latest.current.mayListen,
         onView: setView,
-        onMic: () => {},
+        // An open microphone means sound has started, whatever an earlier look said.
+        onMic: (open) => {
+          if (open) setNeedsTap(false)
+        },
         onStopped: () => {},
       }),
       tankSpeaksFirst ? { maxMs: null } : { maxMs: null, guests: tankGuestLook },
@@ -366,9 +411,11 @@ export default function TalkingTank({
 
   useEffect(() => onFrame((report) => controller.frame(report)), [onFrame, controller])
 
-  // Someone enrolled is at the tank: a character comes up and stays for as
-  // long as they do. It says nothing; what they say to it, it answers.
-  const personHere = watching && view.person !== null
+  // Someone enrolled is at the tank and the microphone is open for them: a
+  // character comes up and stays for as long as they do. It says nothing;
+  // what they say to it, it answers. No character without the microphone: it
+  // would be a fish that ignores whatever is said to it.
+  const personHere = watching && view.person !== null && view.micOpen
   useEffect(() => {
     if (!personHere || tankSpeaksFirst) return undefined
     attend(tankAttendHoldMs)
@@ -396,6 +443,8 @@ export default function TalkingTank({
       setProblem('')
       setSlowWhenIdle(true)
       controller.start()
+      // Asked once the camera is on: a browser may let a page that is recording start sound untouched.
+      probeSound()
     })()
     return () => {
       live = false
@@ -408,33 +457,43 @@ export default function TalkingTank({
       // After this frame's work: the camera may be mid-analysis.
       window.setTimeout(() => stopCamera(), 0)
     }
-  }, [watching, controller, player, setSlowWhenIdle, startCamera, stopCamera])
+  }, [watching, controller, player, probeSound, setSlowWhenIdle, startCamera, stopCamera])
 
-  // Browsers let sound start by itself only after the page has been touched once.
+  // Browsers may let sound start by itself only after the page has been
+  // touched once. A touch is tried at once: sound, and then the microphone.
   useEffect(() => {
     const unlock = () => {
       player.prime()
-      void player
-        .audio()
-        .then((audio) => setNeedsTap(audio.state !== 'running'))
-        .catch(() => setNeedsTap(true))
+      probeSound()
+      controller.retryMicNow()
     }
-    const check = window.setTimeout(() => {
-      void player
-        .audio()
-        .then((audio) => setNeedsTap(audio.state !== 'running'))
-        .catch(() => setNeedsTap(true))
-    }, 1_500)
     window.addEventListener('pointerdown', unlock)
+    return () => window.removeEventListener('pointerdown', unlock)
+  }, [controller, player, probeSound])
+
+  // The microphone has been asked for and has not answered: the browser is
+  // most likely showing its question. Said on the mark after a few seconds.
+  const micOpening = watching && view.micOpening
+  useEffect(() => {
+    if (!micOpening) return undefined
+    const slow = window.setTimeout(() => setMicWaiting(true), tankMicWaitMs)
     return () => {
-      window.clearTimeout(check)
-      window.removeEventListener('pointerdown', unlock)
+      window.clearTimeout(slow)
+      setMicWaiting(false)
     }
-  }, [player])
+  }, [micOpening])
+
+  // Speech that was dropped because nobody enrolled was facing the tank: said so, once each time.
+  const lookedAway = view.counts.lookedAway
+  useEffect(() => {
+    if (lookedAway > lookedAwayRef.current) flash(tankNotes.lookedAway)
+    lookedAwayRef.current = lookedAway
+  }, [flash, lookedAway])
 
   useEffect(
     () => () => {
       window.clearTimeout(captionTimerRef.current)
+      window.clearTimeout(noteTimerRef.current)
       player.dispose()
     },
     [player],
@@ -445,8 +504,14 @@ export default function TalkingTank({
     micOpen: view.micOpen,
     hearing: view.hearing,
     busy: view.busy,
-    needsTap: watching && needsTap,
-    problem: watching ? problem || (cameraError ? 'Talking: the camera is blocked' : '') || (view.error ? 'Talking: the microphone is blocked' : '') : '',
+    // Sound that has not started is a problem only until the microphone proves otherwise.
+    needsTap: watching && !view.micOpen && (needsTap || view.micProblem === 'audio'),
+    problem: watching
+      ? problem || (cameraError ? 'Talking: the camera is blocked' : '') || (view.micProblem === 'refused' ? 'Talking: the microphone is blocked on this tablet' : '')
+      : '',
+    guest: watching && view.guest,
+    micWaiting: watching && micWaiting,
+    note: watching ? note : '',
   })
   const canPause = mode === 'live' || mode === 'recorded' || mode === 'paused'
 

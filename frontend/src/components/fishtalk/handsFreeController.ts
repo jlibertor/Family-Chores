@@ -11,14 +11,16 @@ import {
   initialGuestWatch,
   judgeFaces,
   judgeUtterance,
+  micRetryDue,
   stepAttention,
   stepGuestWatch,
   type Attention,
   type GuestConfig,
   type GuestWatch,
   type HandsFreeConfig,
+  type MicProblem,
 } from './handsFree.ts'
-import { openHandsFreeMic, type HeardUtterance, type OpenMic } from './handsFreeMic'
+import { AudioBlockedError, openHandsFreeMic, type HeardUtterance, type OpenMic } from './handsFreeMic'
 import { describeMediaError } from './micRecorder'
 import type { FrameReport } from './useRecognition'
 
@@ -29,7 +31,13 @@ export type HandsFreeView = {
   person: string | null
   facing: boolean
   company: boolean
+  /** Someone the camera cannot name is facing the tablet, and nobody enrolled is being attended to. */
+  guest: boolean
   micOpen: boolean
+  /** A try at opening the microphone is under way. */
+  micOpening: boolean
+  /** Why the last try at the microphone failed. Empty once it is open. */
+  micProblem: MicProblem
   hearing: boolean
   busy: boolean
   yaw: number | null
@@ -49,7 +57,10 @@ export const idleView = (): HandsFreeView => ({
   person: null,
   facing: false,
   company: false,
+  guest: false,
   micOpen: false,
+  micOpening: false,
+  micProblem: '',
   hearing: false,
   busy: false,
   yaw: null,
@@ -97,6 +108,9 @@ export class HandsFreeController {
   private facingDegrees = defaultFacingDegrees
   private mic: OpenMic | null = null
   private micWanted = false
+  private micOpening = false
+  /** When the last try at the microphone began (`performance.now()`). */
+  private micTriedAt = Number.NEGATIVE_INFINITY
   private busy = false
   private run = 0
   private stopTimer: number | null = null
@@ -119,6 +133,11 @@ export class HandsFreeController {
 
   setGreeting(enabled: boolean): void {
     this.config = { ...this.config, greet: enabled }
+  }
+
+  /** Tries the microphone again on the next frame: the page has just been touched, which may be all it was waiting for. */
+  retryMicNow(): void {
+    this.micTriedAt = Number.NEGATIVE_INFINITY
   }
 
   private show(change: Partial<HandsFreeView>): void {
@@ -167,7 +186,6 @@ export class HandsFreeController {
     const mayListen = this.deps().mayListen?.() ?? true
     for (const event of events) {
       if (event.type === 'arrived') {
-        if (mayListen) this.openMic()
         this.show({ lastEvent: `${event.name} is here.` })
       } else if (event.type === 'left') {
         this.closeMic()
@@ -178,8 +196,19 @@ export class HandsFreeController {
         else void this.sayHello()
       }
     }
-    // The listening may have been switched off since they arrived.
-    if (!mayListen && this.mic) this.closeMic()
+    // The microphone is open for as long as someone enrolled is here and
+    // listening is allowed. A try that failed is made again after a while,
+    // so one bad moment does not leave the fish deaf for the whole visit.
+    if (!mayListen || !state.person) {
+      if (this.mic || this.micWanted) this.closeMic()
+    } else if (
+      micRetryDue(
+        { wanted: true, open: this.mic !== null, opening: this.micOpening, triedAt: this.micTriedAt, problem: this.view.micProblem },
+        now,
+      )
+    ) {
+      this.openMic()
+    }
 
     // Someone the camera cannot name gets a recorded hello, and no listening.
     if (this.deps().hello) {
@@ -194,6 +223,7 @@ export class HandsFreeController {
       person: state.person,
       facing: Boolean(seen?.facing),
       company: hasCompany(state, now, this.config),
+      guest: state.person === null && verdicts.some((verdict) => verdict.name === null && verdict.facing),
       yaw: seen?.yaw ?? null,
       pitch: seen?.pitch ?? null,
       room: levels ? levels.floor : null,
@@ -205,11 +235,14 @@ export class HandsFreeController {
 
   private openMic(): void {
     this.micWanted = true
-    if (this.mic) return
+    if (this.mic || this.micOpening) return
+    this.micOpening = true
+    this.micTriedAt = performance.now()
     const run = this.run
+    this.show({ micOpening: true })
     void (async () => {
       try {
-        const mic = await openHandsFreeMic(await this.deps().audio(), (utterance) => void this.heard(utterance))
+        const mic = await openHandsFreeMic(() => this.deps().audio(), (utterance) => void this.heard(utterance))
         if (run !== this.run || !this.micWanted) {
           mic.stop()
           return
@@ -217,15 +250,22 @@ export class HandsFreeController {
         this.mic = mic
         if (this.busy) mic.pause(true)
         this.deps().onMic(true)
-        this.show({ micOpen: true, error: '' })
+        this.show({ micOpen: true, micProblem: '', error: '' })
       } catch (error) {
-        if (run === this.run) this.show({ error: describeMediaError(error, 'microphone') })
+        if (run !== this.run) return
+        const blocked = error instanceof AudioBlockedError
+        this.show({ micProblem: blocked ? 'audio' : 'refused', error: blocked ? error.message : describeMediaError(error, 'microphone') })
+      } finally {
+        this.micOpening = false
+        if (run === this.run) this.show({ micOpening: false })
       }
     })()
   }
 
   private closeMic(): void {
     this.micWanted = false
+    // Whoever comes next gets a try straight away.
+    this.micTriedAt = Number.NEGATIVE_INFINITY
     if (!this.mic) return
     this.mic.stop()
     this.mic = null
