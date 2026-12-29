@@ -296,7 +296,9 @@ The lab's hands-free mode follows the same rules and names who is in view in its
 - The one who led left: the other's letter moved to the front after about 2.5 seconds and the first went faint, then away at 8 seconds. The microphone was not asked for again and the mark never fell back to "watching".
 - An enrolled face beside one nobody is enrolled as: the mark read `D?`, and the reply request carried the one name and said someone else was there.
 
-**Not checked.** The kitchen tablet, or any real pair of faces: the pretend camera shows still pictures side by side. Two real people at different distances, a child's face low in the frame, and family members who look alike are the cases to watch. A child at the glass was tested by unit test only; no child is enrolled in the local browser. The holds (0.6, 2.5 and 8 seconds) are a first guess.
+**Tried by Jeremy (2026-12-29).** After a reload he reported "Shows both": with two people at the tank the mark shows a letter for each.
+
+**Not checked.** He has not said how the rest behaves with real people: whether the character names them both, whether the visit passes on when the first person steps away, or whether the holds (0.6, 2.5 and 8 seconds, a first guess) feel right. Two people at different distances, a child's face low in the frame, and family members who look alike are the cases to watch. A child at the glass was tested by unit test only; no child is enrolled in the local browser.
 
 **Not done.** Telling which of two people spoke. That needs either watching whose mouth moves or telling voices apart, and neither was tried.
 
