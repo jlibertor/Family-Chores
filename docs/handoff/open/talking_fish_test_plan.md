@@ -85,7 +85,7 @@ After the first trial Jeremy asked for the fish to respond to who is there inste
 
 **Decisions (Jeremy, 2026-12-28).** Run it in the lab for now, not in the tank. Respond while the adult faces the tablet, with no wake word. In company, keep answering with nothing personal.
 
-**Not built.** Running in the tank itself: the tank has no PIN, so the cloud routes would need a different way to trust the tablet. Talking over the fish. Quiet hours.
+**Not built.** Talking over the fish. Running in the tank itself was not built here, in the lab; it has since been built on top of this mode: see "The talking tank".
 
 ## Six characters (added 2026-12-28)
 
@@ -141,6 +141,38 @@ The lab first offered enrolment only to family members marked as adults, which i
 What this does not change: a child's spoken sentences go to OpenAI for hearing and the reply exactly as an adult's do, and nothing said is saved. OpenAI's current data-retention terms for the API have not been checked for this project. Recognition has still not been measured on real faces, and children are the harder case: siblings resemble each other and a child can resemble a parent. Run a marked recognition round with the children enrolled before trusting names in hands-free mode.
 
 Checked in a desktop browser: the family's children appeared on the list, a grandparent and a child were added by name, a duplicate name was refused, all of them were offered for enrolment and as speakers, the ratings stayed with the adults, and a typed turn from a child carried `child: true` and got a simple answer from Benny. Not checked: enrolling a real child's face.
+
+## The talking tank (stage 1, built 2026-12-28)
+
+Jeremy asked what it would take for the tank to "run autonomously": someone who is enrolled walks by, the tank sees their face and talks with them, with no PIN and no button. After a plan and a round of decisions he said to start building. This is stage 1: it works on a tablet a parent has switched on.
+
+**His decisions.** Enrolled adults and children. Children greeted by name. A recorded hello for guests, microphone closed. At most $3 of OpenAI a day, then recorded lines only. 7 am to 9 pm. The day's talk with children kept on the tablet, behind the PIN, wiped nightly. He chose to start building before a tablet trial; the trial is still the biggest unknown (below).
+
+**Switching it on.** Parent, Talking fish lab, **Talking tank** tab, on the tablet itself: *Switch the talking tank on for this tablet*. The Worker makes a key for that tablet, keeps only its hash, and hands the key over once; it lives in that browser (`tank.talk.device.v1`). From then on the tank, on that tablet only, loads a small engine beside itself. Other screens showing the tank load nothing. The same tab sets the hours and the cap, lists the tablets it is on for with a *Switch off* for each (which stops that key working at once), shows the day's spend, and shows the day's talk with children.
+
+**What the tank does.**
+
+- **Someone enrolled on that tablet** who faces the tank for about three seconds gets a hello from Benny by name (once per visit, not again for ten minutes). While they are in view and facing it, what they say is answered: the character that is named, otherwise the next one round the tank. Children get the child rule (see "Anyone can be enrolled").
+- **Anyone else**, a guest or a family member the camera failed to recognise, gets a recorded hello after about five seconds facing the tank, at most once every ten minutes. The microphone stays closed for them, so nothing they say is heard or sent.
+- **A mark in the bottom right corner** says what it is doing: Watching, Hi Max, Listening, Talking, Asleep until 7 AM, Hellos only today. Its dot is grey with nothing on, amber with the camera on, red with the microphone open too. Tapping it pauses everything for an hour (camera released); tapping again wakes it.
+- **The words being said** show as a caption while they are spoken.
+
+**The limits, kept by the Worker** (`worker/src/tankTalk.ts`), not by the page:
+
+- **Hours.** Outside them every paid call is refused, and the page lets go of the camera and microphone.
+- **The cap.** Each streamed answer says what it used in its last event; the Worker reads only the tail of the stream as it passes through, prices it, and adds it to the day's spend. Hearing is priced from the recording's length. At the cap, paid calls are refused and the page drops to recorded hellos with the microphone closed. An answer that ends without saying what it used is charged a cent.
+- **The key.** The tank's routes (`/api/tank-talk/`) take the tablet's key in place of the PIN and can do only three things: hear a recording, ask for a spoken reply, and have a greeting read aloud. They cannot read or change household records. This is one deliberate exception to "no per-device sessions": a single-purpose key for one tablet, revocable.
+- The lab's own 200-calls-a-day limit does not apply to the tank; the spending cap replaces it.
+
+**What leaves the tablet.** Camera pictures and face data never do. For someone enrolled: the sentence they said (as a recording, to OpenAI for hearing), its text with the short thread of the conversation, and the reply. OpenAI's terms as read on 2026-12-28 (https://developers.openai.com/api/docs/guides/your-data): API data is not used for training; a transcription keeps nothing; a chat call's prompt and response sit in abuse-monitoring logs for up to 30 days and generated audio for up to 24 hours. Every chat call now sends `store: false` so nothing is saved beyond that. On the tablet: the day's talk with children only.
+
+**Reused from the lab.** The camera loop, the hands-free engine (now able to run all day, greet guests and go quiet), the voices and directions saved on that tablet (always the OpenAI voice: the tank has no other), the list of who is taking part and who is a child. `frontend/src/components/fishtalk/TalkingTank.tsx` is the component; `tankTalk.ts` and `tankApi.ts` are its logic and client; `TankTalkSection.tsx` is the tab.
+
+**Checked.** Unit tests on both sides (keys and hashing, hours, cap, pricing, the stream tail, the routes over real SQLite; modes, the mark, the children's log, the guest watch). Real calls through a local Worker: a tablet switched on, a spoken reply and a greeting through the tank's routes, the spend recorded, the key refused after being switched off. In a desktop browser with a pretend camera and microphone: recognised an enrolled face in under two seconds, greeted by name three seconds later, answered a spoken sentence about 1.7 seconds after it ended (a different character, taking its turn), said a recorded hello to an unenrolled face without opening the microphone, paused and woke on a tap with the camera released in between, and loaded nothing at all on a tank with no key.
+
+**Not checked, and it matters.** Nothing has run on the kitchen tablet. Recognition has never been measured on real faces, least of all children's: siblings resemble each other and a child can resemble a parent, and the tank now uses names. Run the Recognition tab's marked round with the children enrolled before trusting it. Also unknown on the tablet: whether the camera and microphone stay allowed across restarts in the kiosk app, whether sound may start without a touch after a reload (the mark says "Tap the tank once" when it may not), the chip's speed and heat with the camera on fourteen hours a day, and microphone pick-up across a kitchen. The child log was not exercised end to end, because no child is enrolled in the test browser.
+
+**Not built (later stages).** The characters knowing the tank's state (hunger, who did chores today). A live speech-to-speech session. Per-child limits beyond the shared cap. Greeting clips kept between visits, so a hello by name is a paid call the first time each line is said in a sitting.
 
 ## OpenAI as a second cloud (added 2026-12-28)
 

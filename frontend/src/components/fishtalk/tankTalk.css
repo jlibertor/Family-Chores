@@ -7,9 +7,10 @@
   pointer-events: none;
 }
 
+/* Bottom right: the tank keeps its own chips (nursery, friends, Gus) along the bottom left. */
 .tank-talk-mark {
   position: absolute;
-  left: 12px;
+  right: 12px;
   bottom: 12px;
   display: inline-flex;
   align-items: center;
@@ -58,7 +59,7 @@
 .tank-talk-caption {
   position: absolute;
   left: 50%;
-  bottom: 56px;
+  bottom: 84px;
   transform: translateX(-50%);
   margin: 0;
   max-width: min(86vw, 640px);

@@ -14,11 +14,11 @@ npm workspaces (`frontend`, `worker`), TypeScript throughout, deployed on Cloudf
 | `frontend/src/App.tsx`, `App.css` | App shell, record flow, parent setup. Large files. |
 | `frontend/src/components/aquarium/` | The tank. `AquariumView.tsx` is the (very large) view; each behaviour lives in its own pure-logic module beside it (`pleco.ts`, `congaLine.ts`, `tankMood.ts`, `eggHatch.ts`, ...). |
 | `frontend/src/components/story/`, `bugs/` | Story engine and Bug Box. |
-| `frontend/src/components/fishtalk/` | Talking fish lab (Parent): voice audition, on-device face recognition and push-to-talk chat, for a trial on the kitchen tablet. Loaded lazily. |
+| `frontend/src/components/fishtalk/` | Talking fish lab (Parent): voice audition, on-device face recognition and push-to-talk chat, for a trial on the kitchen tablet. Loaded lazily. Also `TalkingTank.tsx`, the same engine running beside the tank on a tablet a parent has switched on. |
 | `frontend/public/sounds/fish/` | Tank sound clips, named `kebab-name-N.mp3`. |
 | `frontend/test/` | `node:test` unit tests (`*.test.mjs`) for the pure-logic modules. |
 | `worker/src/index.ts` | The whole Cloudflare Worker API, cron handlers and mood math (~6,900 lines). |
-| `worker/src/*.ts` | Small pure modules pulled out of `index.ts` (`eggWindow.ts`, `eveningEdition.ts`, `workdayQuiet.ts`, ...). `fishTalk.ts` and `fishTalkStore.ts` are the talking fish lab's routes (`/api/admin/fish-talk/`); `fishTalkOpenAi.ts` is its optional OpenAI client. |
+| `worker/src/*.ts` | Small pure modules pulled out of `index.ts` (`eggWindow.ts`, `eveningEdition.ts`, `workdayQuiet.ts`, ...). `fishTalk.ts` and `fishTalkStore.ts` are the talking fish lab's routes (`/api/admin/fish-talk/`); `fishTalkOpenAi.ts` is its optional OpenAI client. `tankTalk.ts` is the talking tank: `/api/tank-talk/`, which takes a tablet's key instead of the PIN. |
 | `worker/test/` | `node:test` unit tests for those modules. |
 | `worker/wrangler.toml` | Worker config: D1 binding `DB`, Workers AI binding `AI`, cron triggers, non-secret vars. |
 | `database/migrations/` | D1 SQL migrations, `NNNN_description.sql`, applied in order. |
@@ -71,6 +71,7 @@ npm run deploy:frontend   # wrangler pages deploy dist only (no build)
 ## Secrets and configuration
 
 - The Worker fails closed: without `PARENT_PIN`, every `/api/admin/*` route returns 401. All admin routes require the `X-Parent-Pin` header.
+- One exception to "no per-device sessions": the talking tank. A parent switches it on for a tablet behind the PIN; that tablet then holds a key (`X-Tank-Key`) good only for `/api/tank-talk/`, inside set hours and a daily spending cap. Do not widen what that key can reach.
 - Local secrets live in `worker/.dev.vars` (git-ignored). Production secrets are Cloudflare Worker secrets (`PARENT_PIN`, Twilio credentials, and optionally `OPENAI_API_KEY` for the talking fish lab). Never read, print or commit these, and do not read `.wrangler/`.
 - `deploy-prod.mjs` deploys with `--keep-vars` because `TWILIO_ACCOUNT_SID` is managed in the Cloudflare dashboard.
 - The frontend uses relative `/api` paths locally and `VITE_API_BASE_URL` in production builds.
@@ -80,7 +81,7 @@ npm run deploy:frontend   # wrangler pages deploy dist only (no build)
 - `docs/architecture/ARCHITECTURE.md`, `DATA_MODEL.md`: system shape and schema.
 - `docs/features/`: one doc per feature. Start with `AQUARIUM_MOOD.md` (chore to mood math), `TANK_EVENTS.md` (canonical backlog of tank events, with `TANK_EVENTS_DESIGN_*.md` design sheets), `EGG_HATCH_WINDOW.md`, `EVENING_EDITION.md`, `TANK_SOUNDS.md`, `STORY_ENGINE.md`, `D1_READ_BUDGET.md`.
 - `docs/operations/`: `SETUP.md`, `TESTING.md`, `DEPLOYMENT.md`.
-- `docs/handoff/open/` and `completed/`: implementation handoffs; move a file from `open` to `completed` when accepted, never duplicate. `open/talking_fish_test_plan.md` is the plan, tablet protocol and test notes for the talking fish lab.
+- `docs/handoff/open/` and `completed/`: implementation handoffs; move a file from `open` to `completed` when accepted, never duplicate. `open/talking_fish_test_plan.md` is the plan, tablet protocol and test notes for the talking fish lab and the talking tank.
 - `docs/history/` and the older copies directly under `docs/` are historical, not the current product contract.
 
 ## Conventions
