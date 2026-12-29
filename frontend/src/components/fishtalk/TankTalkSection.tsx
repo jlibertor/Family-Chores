@@ -1,0 +1,270 @@
+// Talking fish lab: the "Talking tank" tab. This is where a parent switches
+// the talking tank on for a tablet, sets its hours and its daily spending
+// cap, sees and switches off the tablets it is on for, and reads back the
+// day's talk with children. Everything here is behind the parent PIN.
+// (worker/src/tankTalk.ts has the server's half; ./TalkingTank.tsx runs it.)
+
+import { useCallback, useEffect, useState } from 'react'
+
+import { householdClock } from '../aquarium/hungryLines.ts'
+import { errorText, type LabShared } from './labShared'
+import { clockLabel, parseKidLog, readTankDevice, tankDeviceKey, tankKidLogKey, type KidLog, type TankDevice } from './tankTalk.ts'
+
+type Overview = {
+  settings: { from: string; until: string; cap_cents: number }
+  devices: { id: string; name: string; created_at: string }[]
+  today: { day: string; spent_cents: number; turns: number }
+  openai: boolean
+  limits: { maxDevices: number; maxCapCents: number }
+}
+
+const dollars = (cents: number) => `$${(cents / 100).toFixed(2)}`
+
+const readLocalDevice = (): TankDevice | null => {
+  try {
+    return readTankDevice(window.localStorage)
+  } catch {
+    return null
+  }
+}
+
+const readKidLog = (): KidLog => {
+  const day = householdClock(Date.now()).day
+  try {
+    return parseKidLog(window.localStorage.getItem(tankKidLogKey), day)
+  } catch {
+    return { day, entries: [] }
+  }
+}
+
+export function TankTalkSection({ lab, apiBaseUrl, pin }: { lab: LabShared; apiBaseUrl: string; pin: string }) {
+  const [overview, setOverview] = useState<Overview | null>(null)
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [local, setLocal] = useState<TankDevice | null>(readLocalDevice)
+  const [name, setName] = useState('Kitchen tablet')
+  const [draft, setDraft] = useState<{ from: string; until: string; cap: string } | null>(null)
+  const [kidLog, setKidLog] = useState<KidLog>(readKidLog)
+
+  const call = useCallback(
+    async (path: string, init: RequestInit = {}) => {
+      const response = await fetch(`${apiBaseUrl}/api/admin/tank-talk${path}`, {
+        ...init,
+        headers: { 'Content-Type': 'application/json', 'X-Parent-Pin': pin, ...init.headers },
+      })
+      const body = (await response.json()) as Overview & { ok: boolean; error?: string; key?: string; device?: { id: string; name: string } }
+      if (!response.ok) throw new Error(body.error ?? `The server answered ${response.status}.`)
+      return body
+    },
+    [apiBaseUrl, pin],
+  )
+
+  const load = useCallback(async () => {
+    try {
+      setOverview(await call(''))
+      setError('')
+    } catch (loadError) {
+      setError(errorText(loadError))
+    }
+  }, [call])
+
+  useEffect(() => {
+    const first = window.setTimeout(() => void load(), 0)
+    return () => window.clearTimeout(first)
+  }, [load])
+
+  const run = async (work: () => Promise<void>) => {
+    setBusy(true)
+    setError('')
+    setNotice('')
+    try {
+      await work()
+    } catch (workError) {
+      setError(errorText(workError))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const switchOn = () =>
+    run(async () => {
+      const made = await call('/devices', { method: 'POST', body: JSON.stringify({ name }) })
+      if (!made.key || !made.device) throw new Error('The server did not hand over a key.')
+      const device: TankDevice = { id: made.device.id, name: made.device.name, key: made.key }
+      window.localStorage.setItem(tankDeviceKey, JSON.stringify(device))
+      setLocal(device)
+      setOverview(made)
+      setNotice('The talking tank is on for this tablet. Go back to the tank to see it: look for the small mark in the corner.')
+    })
+
+  const switchOff = (id: string) =>
+    run(async () => {
+      setOverview(await call(`/devices/${id}`, { method: 'DELETE' }))
+      if (local?.id === id) {
+        window.localStorage.removeItem(tankDeviceKey)
+        setLocal(null)
+      }
+      setNotice('Switched off. That tablet can no longer ask the server for anything.')
+    })
+
+  const settings = overview?.settings
+  const shown = draft ?? (settings ? { from: settings.from, until: settings.until, cap: (settings.cap_cents / 100).toFixed(2) } : null)
+  const capCents = shown ? Math.round(Number(shown.cap) * 100) : Number.NaN
+  const draftOk = Boolean(shown) && shown!.until > shown!.from && Number.isFinite(capCents) && capCents >= 0 && capCents <= (overview?.limits.maxCapCents ?? 2000)
+
+  const saveSettings = () =>
+    run(async () => {
+      if (!shown) return
+      setOverview(await call('/settings', { method: 'PUT', body: JSON.stringify({ from: shown.from, until: shown.until, cap_cents: capCents }) }))
+      setDraft(null)
+      setNotice('Saved. An open tank picks it up within a minute.')
+    })
+
+  // A device this browser still holds a key for, but the server no longer lists: switched off from elsewhere.
+  const orphaned = local !== null && overview !== null && !overview.devices.some((device) => device.id === local.id)
+  const enrolled = lab.recognition.profiles.length
+
+  return (
+    <div className="ft-stack">
+      {error && <p className="ft-error">{error}</p>}
+      {notice && <p className="ft-note">{notice}</p>}
+
+      <section className="panel">
+        <h2>The talking tank</h2>
+        <p className="ft-muted">
+          On a tablet where this is switched on, the tank itself watches for the people enrolled on that tablet, says hello by
+          name and answers what they say, with no PIN and no button. Anyone it does not recognise gets a recorded hello, and is
+          not listened to. A small mark in the corner of the tank says what it is doing; tapping the mark pauses it for an hour.
+        </p>
+        {overview && !overview.openai && (
+          <p className="ft-error">The chores server has no OpenAI key, so the tank cannot talk. Recorded hellos would still play.</p>
+        )}
+        {enrolled === 0 && <p className="ft-error">Nobody is enrolled on this tablet yet, so everyone would be a guest. Enroll faces on the Recognition tab first.</p>}
+
+        <h3>This tablet</h3>
+        {local && !orphaned ? (
+          <>
+            <p>
+              On for this tablet, as <strong>{local.name || 'a tablet'}</strong>. {enrolled} {enrolled === 1 ? 'person is' : 'people are'} enrolled
+              here.
+            </p>
+            <button type="button" className="danger-action" disabled={busy} onClick={() => void switchOff(local.id)}>
+              Switch the talking tank off for this tablet
+            </button>
+          </>
+        ) : (
+          <>
+            {orphaned && <p className="ft-error">This tablet was switched off from another device. Switch it on again here if you want it back.</p>}
+            <div className="ft-row">
+              <input className="ft-typed" type="text" maxLength={40} value={name} onChange={(event) => setName(event.target.value)} aria-label="A name for this tablet" />
+              <button type="button" className="primary-action" disabled={busy || !overview} onClick={() => void switchOn()}>
+                Switch the talking tank on for this tablet
+              </button>
+            </div>
+            <p className="ft-muted">
+              This puts a key in this browser that lets the tank ask the server for hearing and replies, inside the hours and the
+              cap below, and nothing else. It needs the camera and microphone allowed for this site.
+            </p>
+          </>
+        )}
+      </section>
+
+      <section className="panel">
+        <h2>Hours and spending</h2>
+        {shown && overview ? (
+          <>
+            <p className="ft-muted">
+              Now: {clockLabel(overview.settings.from)} to {clockLabel(overview.settings.until)}, up to {dollars(overview.settings.cap_cents)} a day.
+              Outside the hours the camera and microphone are off. Past the cap the tank says recorded hellos only until the next
+              day. A spoken reply costs about a cent. Times are household (Pacific) time.
+            </p>
+            <div className="ft-row">
+              <label>
+                From
+                <input type="time" value={shown.from} onChange={(event) => setDraft({ ...shown, from: event.target.value })} />
+              </label>
+              <label>
+                Until
+                <input type="time" value={shown.until} onChange={(event) => setDraft({ ...shown, until: event.target.value })} />
+              </label>
+              <label>
+                Most to spend in a day ($)
+                <input type="number" min={0} max={overview.limits.maxCapCents / 100} step={0.5} value={shown.cap} onChange={(event) => setDraft({ ...shown, cap: event.target.value })} />
+              </label>
+              <button type="button" className="primary-action" disabled={busy || !draft || !draftOk} onClick={() => void saveSettings()}>
+                Save
+              </button>
+            </div>
+            {draft && !draftOk && <p className="ft-error">The hours must end later than they start, and the cap must be from $0 to {dollars(overview.limits.maxCapCents)}.</p>}
+            <p>
+              Today ({overview.today.day}): {dollars(overview.today.spent_cents)} of {dollars(overview.settings.cap_cents)} spent, {overview.today.turns}{' '}
+              spoken {overview.today.turns === 1 ? 'reply' : 'replies'}.{' '}
+              <button type="button" className="ft-small" disabled={busy} onClick={() => void load()}>
+                Refresh
+              </button>
+            </p>
+          </>
+        ) : (
+          <p className="ft-muted">Loading…</p>
+        )}
+      </section>
+
+      <section className="panel">
+        <h2>Tablets it is on for</h2>
+        {overview && overview.devices.length === 0 && <p className="ft-muted">None.</p>}
+        <ul className="ft-list">
+          {overview?.devices.map((device) => (
+            <li key={device.id} className="ft-profile">
+              <strong>{device.name}</strong>
+              <span>
+                since {new Date(device.created_at).toLocaleDateString()}
+                {local?.id === device.id ? ' (this tablet)' : ''}
+              </span>
+              <button type="button" className="ft-small" disabled={busy} onClick={() => void switchOff(device.id)}>
+                Switch off
+              </button>
+            </li>
+          ))}
+        </ul>
+      </section>
+
+      <section className="panel">
+        <h2>Today's talk with children, on this tablet</h2>
+        <p className="ft-muted">
+          What an enrolled child said to the tank today and what it answered. Kept in this browser only, never on the server,
+          and gone when the day changes. Talk with adults is not kept at all.
+        </p>
+        {kidLog.entries.length === 0 && <p className="ft-muted">Nothing today.</p>}
+        <ol className="ft-transcript">
+          {kidLog.entries.map((entry) => (
+            <li key={`${entry.at}-${entry.child}`}>
+              <p>
+                <strong>{entry.child}</strong>, {new Date(entry.at).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}: {entry.heard}
+              </p>
+              <p>
+                <strong>{entry.fish}</strong>: {entry.reply}
+              </p>
+            </li>
+          ))}
+        </ol>
+        <div className="ft-row">
+          <button type="button" className="secondary-action" onClick={() => setKidLog(readKidLog())}>
+            Refresh
+          </button>
+          <button
+            type="button"
+            className="secondary-action"
+            disabled={kidLog.entries.length === 0}
+            onClick={() => {
+              window.localStorage.removeItem(tankKidLogKey)
+              setKidLog(readKidLog())
+            }}
+          >
+            Clear today's talk
+          </button>
+        </div>
+      </section>
+    </div>
+  )
+}

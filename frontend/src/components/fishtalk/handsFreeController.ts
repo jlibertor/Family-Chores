@@ -8,10 +8,13 @@ import {
   handsFreeMaxMs,
   hasCompany,
   initialAttention,
+  initialGuestWatch,
   judgeFaces,
   judgeUtterance,
   stepAttention,
+  stepGuestWatch,
   type Attention,
+  type GuestWatch,
   type HandsFreeConfig,
 } from './handsFree.ts'
 import { openHandsFreeMic, type HeardUtterance, type OpenMic } from './handsFreeMic'
@@ -66,6 +69,21 @@ export type HandsFreeDeps = {
   onMic: (open: boolean) => void
   /** Called when hands-free stops for any reason, including by itself. */
   onStopped: () => void
+  /**
+   * The talking tank only: says a recorded hello to someone the camera does
+   * not recognise. Left out, guests are never greeted (the lab).
+   */
+  hello?: () => Promise<void>
+  /**
+   * The talking tank only: false while it may greet but not listen (over the
+   * day's cap), so the microphone stays closed and nobody is greeted by name.
+   */
+  mayListen?: () => boolean
+}
+
+export type HandsFreeOptions = {
+  /** How long it runs before stopping by itself. Null never stops: the talking tank runs all day. */
+  maxMs: number | null
 }
 
 export class HandsFreeController {
@@ -79,10 +97,13 @@ export class HandsFreeController {
   private busy = false
   private run = 0
   private stopTimer: number | null = null
+  private guests: GuestWatch = initialGuestWatch()
+  private readonly options: HandsFreeOptions
 
   /** `deps` is a getter so the page can hand over fresh callbacks on every render. */
-  constructor(deps: () => HandsFreeDeps) {
+  constructor(deps: () => HandsFreeDeps, options: HandsFreeOptions = { maxMs: handsFreeMaxMs }) {
     this.deps = deps
+    this.options = options
   }
 
   get running(): boolean {
@@ -107,8 +128,12 @@ export class HandsFreeController {
     this.run += 1
     this.attention = initialAttention()
     this.busy = false
-    const stopsAt = Date.now() + handsFreeMaxMs
-    this.stopTimer = window.setTimeout(() => this.stop('Hands-free stopped by itself after two hours.'), handsFreeMaxMs)
+    const maxMs = this.options.maxMs
+    const stopsAt = maxMs === null ? null : Date.now() + maxMs
+    if (maxMs !== null) {
+      this.stopTimer = window.setTimeout(() => this.stop('Hands-free stopped by itself after two hours.'), maxMs)
+    }
+    this.guests = initialGuestWatch()
     this.show({ ...idleView(), running: true, stopsAt, lastEvent: 'Watching for an enrolled face.' })
   }
 
@@ -136,16 +161,28 @@ export class HandsFreeController {
     const { state, events } = stepAttention(this.attention, verdicts, now, this.config)
     this.attention = state
 
+    const mayListen = this.deps().mayListen?.() ?? true
     for (const event of events) {
       if (event.type === 'arrived') {
-        this.openMic()
+        if (mayListen) this.openMic()
         this.show({ lastEvent: `${event.name} is here.` })
       } else if (event.type === 'left') {
         this.closeMic()
         this.show({ lastEvent: `${event.name} left.` })
       } else if (event.type === 'greet') {
-        void this.greet(event.name)
+        // A greeting by name is a paid call; without them it is the recorded hello.
+        if (mayListen) void this.greet(event.name)
+        else void this.sayHello()
       }
+    }
+    // The listening may have been switched off since they arrived.
+    if (!mayListen && this.mic) this.closeMic()
+
+    // Someone the camera cannot name gets a recorded hello, and no listening.
+    if (this.deps().hello) {
+      const watch = stepGuestWatch(this.guests, verdicts, state.person !== null, now)
+      this.guests = watch.state
+      if (watch.hello) void this.sayHello()
     }
 
     const seen = state.person ? verdicts.find((verdict) => verdict.name === state.person) : undefined
@@ -219,6 +256,15 @@ export class HandsFreeController {
     await this.takeTurn(async () => {
       this.show({ lastEvent: `Greeting ${name}.`, counts: { ...this.view.counts, greetings: this.view.counts.greetings + 1 } })
       await this.deps().greet(name)
+    })
+  }
+
+  private async sayHello(): Promise<void> {
+    const hello = this.deps().hello
+    if (!hello || this.busy) return
+    await this.takeTurn(async () => {
+      this.show({ lastEvent: 'Said hello to a guest.', counts: { ...this.view.counts, greetings: this.view.counts.greetings + 1 } })
+      await hello()
     })
   }
 

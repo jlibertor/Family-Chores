@@ -13,9 +13,12 @@ import {
 } from './components/aquarium/AquariumView'
 import { ComicView } from './components/story/ComicView'
 import { BugPhysicsBox, type ActiveBugViewModel } from './components/bugs/BugPhysicsBox'
+import { readTankDevice } from './components/fishtalk/tankTalk.ts'
 
 // The talking fish lab brings a face library with it, so it is fetched only when a parent opens it.
 const FishTalkLab = lazy(() => import('./components/fishtalk/FishTalkLab'))
+// The talking tank: loaded only on a tablet a parent has switched it on for.
+const TalkingTank = lazy(() => import('./components/fishtalk/TalkingTank'))
 
 type MemberType = 'adult' | 'child'
 type FrequencyType = 'daily' | 'weekdays' | 'weekends' | 'weekly' | 'monthly' | 'as_needed'
@@ -463,6 +466,19 @@ function App() {
   )
   const recordAllChores = sortChoresForHousehold(recordChores)
   const testMode = appSettings.test_mode === 1
+  // This tablet's talking tank key, if a parent has switched it on here (Parent, Talking fish lab,
+  // Talking tank). Read again whenever the tank comes back into view, so switching it on takes
+  // effect without a reload.
+  const tankTalkDevice = useMemo(() => {
+    if (route !== '/aquarium') return null
+    try {
+      return readTankDevice(window.localStorage)
+    } catch {
+      return null
+    }
+  }, [route])
+  const tankCreatures = aquarium?.creatures
+  const tankSpeciesIds = useMemo(() => (tankCreatures ?? []).map((creature) => creature.species_id), [tankCreatures])
 
   function resetIdleTimer() {
     markIdleActivity(lastActivityRef, setIdleRemainingMs)
@@ -1113,6 +1129,18 @@ function App() {
           {successBugId && <BugIcon bugId={successBugId} size="small" />}
           <span>{successMessage}</span>
         </p>
+      )}
+
+      {route === '/aquarium' && tankTalkDevice && (
+        <Suspense fallback={null}>
+          <TalkingTank
+            apiBaseUrl={apiBaseUrl}
+            device={tankTalkDevice}
+            members={members}
+            speciesIds={tankSpeciesIds}
+            turtlePhase={aquarium?.turtle?.phase ?? null}
+          />
+        </Suspense>
       )}
 
       {route === '/aquarium' && (

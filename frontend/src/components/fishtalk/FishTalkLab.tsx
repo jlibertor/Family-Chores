@@ -29,6 +29,7 @@ import {
 } from './participants.ts'
 import { useRecognition } from './useRecognition'
 import { VoicePlayer, fullyBridge } from './voicePlayer'
+import { TankTalkSection } from './TankTalkSection'
 import { VoicesSection } from './VoicesSection'
 
 type LabMember = { id: number; display_name: string; nickname: string | null; member_type: string; active: number }
@@ -46,6 +47,7 @@ const sections = [
   ['recognition', '2. Recognition'],
   ['conversation', '3. Conversation'],
   ['results', 'Results'],
+  ['tank', 'Talking tank'],
 ] as const
 type SectionId = (typeof sections)[number][0]
 
@@ -356,6 +358,8 @@ export default function FishTalkLab({
       <div hidden={section !== 'results'}>
         <ResultsSection lab={lab} save={save} onSaveNow={() => saveNow(log)} />
       </div>
+      {/* Mounted when first opened: it asks the server who the talking tank is on for. */}
+      {section === 'tank' && <TankTalkSection lab={lab} apiBaseUrl={apiBaseUrl} pin={pin} />}
 
       {/* The camera plays here, out of sight; the Recognition section shows the analysed frames. */}
       <video ref={videoRef} className="ft-video" muted playsInline />

@@ -81,6 +81,9 @@ function joinBytes(chunks: readonly Uint8Array[]): ArrayBuffer {
   return joined.buffer
 }
 
+/** The cloud calls the player makes. The lab's client and the talking tank's both provide them. */
+export type VoiceApi = Pick<LabApi, 'speak' | 'speakStream' | 'speakOpenAi' | 'speakOpenAiStream'>
+
 export type SpeakOutcome = {
   engine: VoiceEngine
   /** Characters sent to the Cloudflare voice for this line; 0 for any other voice or a replay from the cache. */
@@ -105,11 +108,11 @@ export class VoicePlayer {
   private generation = 0
   /** The loudness-matching gain of each OpenAI voice's last finished line. */
   private streamGains = new Map<string, number>()
-  private readonly api: LabApi
+  private readonly api: VoiceApi
   private readonly onSpeaking: (speaking: boolean) => void
   private readonly onSent: (what: string | null) => void
 
-  constructor(api: LabApi, onSpeaking: (speaking: boolean) => void, onSent: (what: string | null) => void) {
+  constructor(api: VoiceApi, onSpeaking: (speaking: boolean) => void, onSent: (what: string | null) => void) {
     this.api = api
     this.onSpeaking = onSpeaking
     this.onSent = onSent

@@ -205,6 +205,58 @@ export function stepAttention(
   return { state: next, events }
 }
 
+// -------------------------------------------------------------------- guests
+
+/** The talking tank's watch for someone it does not recognise. */
+export type GuestWatch = {
+  /** When an unrecognised face was first seen facing the tablet this time. Null when none is. */
+  since: number | null
+  lastSeen: number
+  /** When a guest was last said hello to. */
+  lastHello: number
+}
+
+export const initialGuestWatch = (): GuestWatch => ({ since: null, lastSeen: 0, lastHello: Number.NEGATIVE_INFINITY })
+
+export type GuestConfig = {
+  /** How long an unrecognised face must face the tablet. Longer than for an enrolled person, so recognition has time to settle on a name first. */
+  lingerMs: number
+  /** How long the face may drop out of view before the wait starts again. */
+  dropMs: number
+  /** No second hello to anyone within this long. */
+  againMs: number
+}
+
+export const defaultGuestConfig: GuestConfig = { lingerMs: 5000, dropMs: 1500, againMs: 10 * 60 * 1000 }
+
+/**
+ * Feeds one frame to the guest watch. A hello is due when nobody enrolled is
+ * in view, a face the tank cannot name has faced the tablet for a while, and
+ * no guest has been greeted lately. The hello is a recording; the microphone
+ * stays closed for guests, so this never leads to listening.
+ */
+export function stepGuestWatch(
+  state: GuestWatch,
+  verdicts: readonly FaceVerdict[],
+  attending: boolean,
+  now: number,
+  config: GuestConfig = defaultGuestConfig,
+): { state: GuestWatch; hello: boolean } {
+  const enrolledInView = attending || verdicts.some((verdict) => verdict.name !== null)
+  const guestFacing = verdicts.some((verdict) => verdict.name === null && verdict.facing)
+  if (enrolledInView) return { state: { ...state, since: null }, hello: false }
+  if (!guestFacing) {
+    // A blink or a turned head does not start the wait again; walking off does.
+    return { state: state.since !== null && now - state.lastSeen > config.dropMs ? { ...state, since: null } : state, hello: false }
+  }
+  const since = state.since ?? now
+  const next: GuestWatch = { ...state, since, lastSeen: now }
+  if (now - since >= config.lingerMs && now - state.lastHello >= config.againMs) {
+    return { state: { ...next, lastHello: now }, hello: true }
+  }
+  return { state: next, hello: false }
+}
+
 export type UtteranceVerdict = {
   accept: boolean
   reason: 'ok' | 'nobody' | 'not_facing'
