@@ -6,6 +6,14 @@ import type { BennyImageMood } from "./bennyFish";
 import { nextHatchWindowTime } from "./eggWindow";
 import { FISH_TALK_PREFIX, handleFishTalkRequest, type FishTalkEnv } from "./fishTalk";
 import { createFishTalkOpenAi } from "./fishTalkOpenAi";
+import {
+  applyHungryLineChange,
+  defaultHungryLineSettings,
+  hungryLineKeyList,
+  hungryLineRows,
+  readHungryLineSettings,
+  type HungryLineSettings,
+} from "./hungryLineSettings";
 import { createFishTalkStore } from "./fishTalkStore";
 import { isInsideHouseholdQuietHours } from "./workdayQuiet";
 import {
@@ -164,12 +172,18 @@ type AppSettings = {
    * is more than half an hour old.
    */
   cat_paw_scheduled_at: string | null;
+  /** When the tank may say it is hungry, and how often (./hungryLineSettings.ts). */
+  hungry_lines: HungryLineSettings;
 };
 
 const defaultAppSettings: AppSettings = {
   test_mode: 0,
   cat_paw_scheduled_at: null,
+  hungry_lines: defaultHungryLineSettings,
 };
+
+/** `?, ?, ?` for a list of bound values. */
+const placeholders = (count: number) => Array.from({ length: count }, () => "?").join(", ");
 
 const catPawScheduledAtSettingKey = "cat_paw_scheduled_at";
 
@@ -181,8 +195,10 @@ function parseIsoInstant(value: unknown): Date | null {
 
 async function getAppSettings(db: D1Database): Promise<AppSettings> {
   try {
+    const keys = ["test_mode", catPawScheduledAtSettingKey, ...hungryLineKeyList];
     const { results } = await db
-      .prepare("SELECT key, value FROM app_settings WHERE key IN ('test_mode', 'cat_paw_scheduled_at')")
+      .prepare(`SELECT key, value FROM app_settings WHERE key IN (${placeholders(keys.length)})`)
+      .bind(...keys)
       .all<{ key: string; value: string }>();
     const values = new Map(results.map((row) => [row.key, row.value]));
     const testModeValue = values.get("test_mode");
@@ -191,6 +207,7 @@ async function getAppSettings(db: D1Database): Promise<AppSettings> {
     return {
       test_mode: testModeValue === "1" || testModeValue?.toLowerCase() === "true" ? 1 : 0,
       cat_paw_scheduled_at: catPawScheduledAt ? catPawScheduledAt.toISOString() : null,
+      hungry_lines: readHungryLineSettings(values),
     };
   } catch (error) {
     console.warn("Could not load app settings", error);
@@ -199,21 +216,32 @@ async function getAppSettings(db: D1Database): Promise<AppSettings> {
 }
 
 /**
- * The booked cat paw for the tank poll: one primary-key read, and null once the
- * booking is more than 30 minutes old (the tank would not honour it anyway, and
- * a phone opened next week should not see a stale booking at all).
+ * The settings every open tank needs with its poll, in one read by primary
+ * key (five rows at most):
+ *
+ * - the booked cat paw, null once the booking is more than 30 minutes old (the
+ *   tank would not honour it anyway, and a phone opened next week should not
+ *   see a stale booking at all);
+ * - when the tank may say it is hungry, and how often.
  */
-async function getScheduledCatPawForTank(db: D1Database, now = new Date()): Promise<string | null> {
+async function getTankSettings(
+  db: D1Database,
+  now = new Date(),
+): Promise<{ catPawScheduledAt: string | null; hungryLines: HungryLineSettings }> {
   try {
-    const row = await db
-      .prepare("SELECT value FROM app_settings WHERE key = ?")
-      .bind(catPawScheduledAtSettingKey)
-      .first<{ value: string }>();
-    const at = parseIsoInstant(row?.value);
-    if (!at) return null;
-    return at.getTime() >= now.getTime() - 30 * 60_000 ? at.toISOString() : null;
+    const keys = [catPawScheduledAtSettingKey, ...hungryLineKeyList];
+    const { results } = await db
+      .prepare(`SELECT key, value FROM app_settings WHERE key IN (${placeholders(keys.length)})`)
+      .bind(...keys)
+      .all<{ key: string; value: string }>();
+    const values = new Map(results.map((row) => [row.key, row.value]));
+    const at = parseIsoInstant(values.get(catPawScheduledAtSettingKey));
+    return {
+      catPawScheduledAt: at && at.getTime() >= now.getTime() - 30 * 60_000 ? at.toISOString() : null,
+      hungryLines: readHungryLineSettings(values),
+    };
   } catch {
-    return null;
+    return { catPawScheduledAt: null, hungryLines: defaultHungryLineSettings };
   }
 }
 
@@ -227,7 +255,8 @@ async function listAppSettings(db: D1Database) {
   return json({ ok: true, settings: await getAppSettings(db) });
 }
 
-// PUT /api/admin/settings { test_mode?: 0|1, cat_paw_scheduled_at?: ISO | null }
+// PUT /api/admin/settings { test_mode?: 0|1, cat_paw_scheduled_at?: ISO | null,
+//   hungry_lines?: { max?, from?, until?, gap_minutes? } }
 // Only the keys present in the body change.
 async function saveAppSettings(request: Request, db: D1Database) {
   const body = await readJson(request);
@@ -257,6 +286,12 @@ async function saveAppSettings(request: Request, db: D1Database) {
       if (!at) return badRequest("cat_paw_scheduled_at must be an ISO date-time or null.");
       await upsert(catPawScheduledAtSettingKey, at.toISOString());
     }
+  }
+
+  if (body.hungry_lines !== undefined) {
+    const change = applyHungryLineChange((await getAppSettings(db)).hungry_lines, body.hungry_lines);
+    if (!change.ok) return badRequest(change.error);
+    for (const [key, value] of hungryLineRows(change.settings)) await upsert(key, value);
   }
 
   return json({ ok: true, settings: await getAppSettings(db) });
@@ -4116,7 +4151,7 @@ async function listAquarium(db: D1Database, env?: Env, debug = false) {
     todayLeaderboard,
     participation,
     fishTextActiveUntil,
-    catPawScheduledAt,
+    tankSettings,
   ] = await Promise.all([
     db
       .prepare(
@@ -4146,7 +4181,7 @@ async function listAquarium(db: D1Database, env?: Env, debug = false) {
     aquariumLeaderboardStatement(db, "today", calendar).all(),
     getTodayAquariumParticipation(db, calendar),
     getFishTextActiveUntil(db),
-    getScheduledCatPawForTank(db),
+    getTankSettings(db),
   ]);
 
   const mood = getAquariumMood(state, participation);
@@ -4221,7 +4256,9 @@ async function listAquarium(db: D1Database, env?: Env, debug = false) {
       turtle,
       // The Cat Paw booked from the parent Settings panel (ISO instant or null);
       // every open tank pins its event clock to it. See AppSettings.
-      cat_paw_scheduled_at: catPawScheduledAt,
+      cat_paw_scheduled_at: tankSettings.catPawScheduledAt,
+      // When the tank may say it is hungry and how often (Parent setup → Settings).
+      hungry_lines: tankSettings.hungryLines,
       // Yesterday and all-time are fetched on demand from
       // /api/aquarium/leaderboard — the panel that shows them is collapsed by
       // default, so polling them was pure waste.
