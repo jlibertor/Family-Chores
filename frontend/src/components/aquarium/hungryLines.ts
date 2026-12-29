@@ -10,8 +10,11 @@
 //     once with the talking fish lab's voices by
 //     scripts/generate-hungry-lines.mjs and played like any other tank sound
 //     (tankSounds.ts builds a cue for every character and tier from this file).
-//   - Far less often than the crying was, and never at night: sleeping fish
-//     do not talk.
+//   - At most six times a day, half an hour apart, between 6 pm and 9 pm:
+//     Jeremy's rule, and the window is his to change in Parent setup (the
+//     Worker keeps it, worker/src/hungryLineSettings.ts, and sends it with
+//     the tank poll). The window is the only quiet-hours rule there is: in
+//     winter the tank is already drowsy by 7 pm and the lines still play.
 //   - They take turns, and only a character that is in the tank speaks.
 //
 // The words below are also the caption shown while a clip plays, and what the
@@ -142,35 +145,118 @@ export function hungryLineCaption(talker: TalkerId, tier: HungryTier, take: numb
   return line ? `${talkerNames[talker]}: “${line}”` : null
 }
 
-// ------------------------------------------------------------------- pacing
+// ----------------------------------------------------------------- the rule
 
-export type HungryLinePace = { tier: HungryTier; minMs: number; maxMs: number }
-
-const minute = 60_000
-
-/**
- * How often a tank in this mood speaks up, or null for a mood that says
- * nothing. The crying this replaced ran every 2 to 3 minutes when hungry,
- * every 45 to 90 seconds when very hungry and every 20 to 45 seconds when
- * starving; these are several times rarer on purpose.
- */
-export function hungryLinePace(mood: TankMood): HungryLinePace | null {
-  if (mood === 'hungry') return { tier: 'hungry', minMs: 8 * minute, maxMs: 14 * minute }
-  if (mood === 'very_hungry') return { tier: 'urgent', minMs: 5 * minute, maxMs: 9 * minute }
-  if (mood === 'sad') return { tier: 'urgent', minMs: 3 * minute, maxMs: 6 * minute }
+/** Which lines a mood calls for, or null for a tank that is not hungry enough to say so. */
+export function hungryTier(mood: TankMood): HungryTier | null {
+  if (mood === 'hungry') return 'hungry'
+  if (mood === 'very_hungry' || mood === 'sad') return 'urgent'
   return null
 }
 
-/**
- * The wait before the next line. `roll` is a random number from 0 up to 1.
- * The first line after the tank turns hungry (or the page opens on a hungry
- * tank) comes a little sooner than the usual gap, but never straight away.
- */
-export function hungryLineDelayMs(pace: HungryLinePace, roll: number, first: boolean): number {
-  const spread = Math.min(Math.max(roll, 0), 1)
-  if (first) return Math.round(pace.minMs * (0.4 + 0.6 * spread))
-  return Math.round(pace.minMs + (pace.maxMs - pace.minMs) * spread)
+/** When the tank may speak up, as the Worker sends it with the tank poll. */
+export type HungryLineSchedule = {
+  /** The most lines in one household day. 0 is off. */
+  max: number
+  /** Window start, household wall-clock time, "HH:MM". */
+  from: string
+  /** Window end, "HH:MM". */
+  until: string
+  /** The least time between two lines. */
+  gapMinutes: number
 }
+
+/** Used until the first poll answers, and against a Worker older than this page. Must match the Worker's. */
+export const defaultHungryLineSchedule: HungryLineSchedule = { max: 6, from: '18:00', until: '21:00', gapMinutes: 30 }
+
+const clockMinutes = (clock: unknown): number | null => {
+  const match = typeof clock === 'string' ? /^(\d{1,2}):(\d{2})$/.exec(clock) : null
+  if (!match) return null
+  const minutes = Number(match[1]) * 60 + Number(match[2])
+  return Number(match[1]) <= 23 && Number(match[2]) <= 59 ? minutes : null
+}
+
+/** The schedule from the poll's `hungry_lines`, falling back to the default for anything missing or odd. */
+export function readHungryLineSchedule(raw: unknown): HungryLineSchedule {
+  const source = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {}
+  const from = clockMinutes(source.from)
+  const until = clockMinutes(source.until)
+  const windowOk = from !== null && until !== null && until > from
+  const whole = (value: unknown, fallback: number, least: number) =>
+    typeof value === 'number' && Number.isInteger(value) && value >= least ? value : fallback
+  return {
+    max: whole(source.max, defaultHungryLineSchedule.max, 0),
+    from: windowOk ? (source.from as string) : defaultHungryLineSchedule.from,
+    until: windowOk ? (source.until as string) : defaultHungryLineSchedule.until,
+    gapMinutes: whole(source.gap_minutes, defaultHungryLineSchedule.gapMinutes, 1),
+  }
+}
+
+/** The household's wall clock: the date, and minutes after midnight. */
+export type HouseholdClock = { day: string; minutes: number }
+
+/** Household time is US Pacific wherever the screen showing the tank thinks it is. */
+export function householdClock(nowMs: number, timeZone = 'America/Los_Angeles'): HouseholdClock {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(new Date(nowMs))
+  const value = (type: string) => parts.find((part) => part.type === type)?.value ?? '00'
+  return { day: `${value('year')}-${value('month')}-${value('day')}`, minutes: Number(value('hour')) * 60 + Number(value('minute')) }
+}
+
+/** What this screen has said today: kept in the browser so a reload does not start the count again. */
+export type HungryLineLog = { day: string; count: number; lastAt: number | null }
+
+export const hungryLineLogKey = 'tank.hungry-lines.v1'
+
+/** Reads the saved log back; anything missing or damaged is an empty one. */
+export function parseHungryLineLog(raw: string | null): HungryLineLog {
+  const empty: HungryLineLog = { day: '', count: 0, lastAt: null }
+  if (!raw) return empty
+  try {
+    const saved = JSON.parse(raw) as Partial<HungryLineLog> | null
+    if (!saved || typeof saved.day !== 'string') return empty
+    return {
+      day: saved.day,
+      count: typeof saved.count === 'number' && Number.isInteger(saved.count) && saved.count > 0 ? saved.count : 0,
+      lastAt: typeof saved.lastAt === 'number' && Number.isFinite(saved.lastAt) ? saved.lastAt : null,
+    }
+  } catch {
+    return empty
+  }
+}
+
+/**
+ * True when a line may be said now: inside the window, with fewer than the
+ * day's allowance said, and the gap since the last one over. A log from an
+ * earlier day counts as nothing said. Whether the tank is hungry is the
+ * caller's question (`hungryTier`).
+ */
+export function hungryLineDue(schedule: HungryLineSchedule, log: HungryLineLog, clock: HouseholdClock, nowMs: number): boolean {
+  const from = clockMinutes(schedule.from)
+  const until = clockMinutes(schedule.until)
+  if (from === null || until === null || schedule.max <= 0) return false
+  if (clock.minutes < from || clock.minutes >= until) return false
+  const today = log.day === clock.day
+  if (today && log.count >= schedule.max) return false
+  // The gap holds across midnight too, though a window that ends by evening never tests it.
+  if (log.lastAt !== null && nowMs >= log.lastAt && nowMs - log.lastAt < schedule.gapMinutes * 60_000) return false
+  return true
+}
+
+/** The log after a line has been said. */
+export function noteHungryLine(log: HungryLineLog, clock: HouseholdClock, nowMs: number): HungryLineLog {
+  return { day: clock.day, count: (log.day === clock.day ? log.count : 0) + 1, lastAt: nowMs }
+}
+
+/** How often the tank looks at the clock while it is hungry. A line lands within this long of coming due. */
+export const hungryLineCheckMs = 15_000
 
 // --------------------------------------------------------------- who speaks
 

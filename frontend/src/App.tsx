@@ -198,10 +198,17 @@ type AquariumConfigDraft = {
   growth_days: number
 }
 
+/** When the tank may say it is hungry, and how often (worker/src/hungryLineSettings.ts). */
+type HungryLineSettings = { max: number; from: string; until: string; gap_minutes: number }
+
+const defaultHungryLineSettings: HungryLineSettings = { max: 6, from: '18:00', until: '21:00', gap_minutes: 30 }
+
 type AppSettings = {
   test_mode: 0 | 1
   /** The Cat Paw booked for a moment (ISO instant) or null. Older Workers omit it. */
   cat_paw_scheduled_at?: string | null
+  /** Older Workers omit it. */
+  hungry_lines?: HungryLineSettings
 }
 
 type LoadState = 'idle' | 'loading' | 'ready' | 'error'
@@ -1044,6 +1051,23 @@ function App() {
     }
   }
 
+  // When the tank may say it is hungry. The tank poll carries it to every open tank.
+  async function saveHungryLines(next: HungryLineSettings) {
+    setError('')
+
+    try {
+      const data = await api<{ ok: boolean; settings: AppSettings }>('/api/admin/settings', {
+        method: 'PUT',
+        headers: { 'X-Parent-Pin': adminPin },
+        body: JSON.stringify({ hungry_lines: next }),
+      })
+      setAppSettings(data.settings)
+      setSuccessMessage(next.max === 0 ? 'Hungry lines switched off.' : `Hungry lines saved: ${describeHungryLines(next)}.`)
+    } catch (currentError) {
+      setError(currentError instanceof Error ? currentError.message : 'Could not save the hungry lines.')
+    }
+  }
+
   async function exportHouseholdData() {
     setError('')
 
@@ -1232,6 +1256,7 @@ function App() {
           onSaveAquariumConfig={() => void saveAquariumConfig()}
           onTestModeChange={(enabled) => void saveTestMode(enabled)}
           onCatPawScheduleChange={(at) => void saveCatPawSchedule(at)}
+          onHungryLinesChange={(next) => void saveHungryLines(next)}
           onExport={() => void exportHouseholdData()}
           onHoldSession={resetIdleTimer}
         />
@@ -1860,6 +1885,97 @@ function nextEightPm(now = new Date()) {
 
 // Parent Settings → "Book the cat paw": pick a moment and every open tank will
 // send the five-minute warning text before it and dip the paw on the dot.
+const clockToMinutes = (clock: string) => {
+  const match = /^(\d{1,2}):(\d{2})$/.exec(clock)
+  return match ? Number(match[1]) * 60 + Number(match[2]) : Number.NaN
+}
+
+/** "18:00" as "6:00 PM". */
+function formatClock(clock: string) {
+  const minutes = clockToMinutes(clock)
+  if (Number.isNaN(minutes)) return clock
+  return new Date(2000, 0, 1, Math.floor(minutes / 60), minutes % 60).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+}
+
+/** How many lines the window has room for at this spacing: one at the start, then one every gap. */
+function hungryLinesThatFit(settings: HungryLineSettings) {
+  const length = clockToMinutes(settings.until) - clockToMinutes(settings.from)
+  return length > 0 && settings.gap_minutes > 0 ? Math.ceil(length / settings.gap_minutes) : 0
+}
+
+function describeHungryLines(settings: HungryLineSettings) {
+  return `up to ${settings.max} a day, ${settings.gap_minutes} minutes apart, ${formatClock(settings.from)} to ${formatClock(settings.until)}`
+}
+
+function HungryLinesForm({ saved, onSave }: { saved: HungryLineSettings; onSave: (next: HungryLineSettings) => void }) {
+  const [draft, setDraft] = useState(saved)
+  const windowOk = clockToMinutes(draft.until) > clockToMinutes(draft.from)
+  const maxOk = Number.isInteger(draft.max) && draft.max >= 0 && draft.max <= 24
+  const gapOk = Number.isInteger(draft.gap_minutes) && draft.gap_minutes >= 5 && draft.gap_minutes <= 240
+  const fits = hungryLinesThatFit(draft)
+  const changed = JSON.stringify(draft) !== JSON.stringify(saved)
+
+  return (
+    <div className="cat-paw-booking">
+      <p className="history-note">
+        {saved.max === 0
+          ? 'Off: a hungry tank stays quiet.'
+          : `Now: ${describeHungryLines(saved)}, and only while the tank is hungry.`}{' '}
+        One of the tank&rsquo;s characters says a short line each time. Times are household (Pacific) time.
+      </p>
+      <div className="setup-number-grid">
+        <label>
+          From
+          <input type="time" value={draft.from} onChange={(event) => setDraft({ ...draft, from: event.target.value })} />
+        </label>
+        <label>
+          Until
+          <input type="time" value={draft.until} onChange={(event) => setDraft({ ...draft, until: event.target.value })} />
+        </label>
+        <label>
+          Lines a day, at most
+          <input
+            type="number"
+            min={0}
+            max={24}
+            step={1}
+            value={Number.isNaN(draft.max) ? '' : draft.max}
+            onChange={(event) => setDraft({ ...draft, max: event.target.value === '' ? Number.NaN : Number(event.target.value) })}
+          />
+        </label>
+        <label>
+          Minutes between lines
+          <input
+            type="number"
+            min={5}
+            max={240}
+            step={5}
+            value={Number.isNaN(draft.gap_minutes) ? '' : draft.gap_minutes}
+            onChange={(event) => setDraft({ ...draft, gap_minutes: event.target.value === '' ? Number.NaN : Number(event.target.value) })}
+          />
+        </label>
+      </div>
+      {!windowOk && <p className="history-note">The window has to end later in the day than it starts.</p>}
+      {windowOk && !maxOk && <p className="history-note">Lines a day is a whole number from 0 to 24. 0 switches them off.</p>}
+      {windowOk && maxOk && !gapOk && <p className="history-note">Minutes between lines is a whole number from 5 to 240.</p>}
+      {windowOk && maxOk && gapOk && draft.max > fits && (
+        <p className="history-note">
+          Only {fits} fit between {formatClock(draft.from)} and {formatClock(draft.until)} at {draft.gap_minutes} minutes apart, so the tank will
+          stop at {fits}.
+        </p>
+      )}
+      <div className="member-grid-actions">
+        <button type="button" className="primary-action" onClick={() => onSave(draft)} disabled={!windowOk || !maxOk || !gapOk || !changed}>
+          Save
+        </button>
+        <button type="button" className="secondary-action" onClick={() => setDraft(defaultHungryLineSettings)}>
+          6 pm to 9 pm, six lines
+        </button>
+      </div>
+    </div>
+  )
+}
+
 function CatPawBookingForm({ scheduledAt, onChange }: { scheduledAt: string | null; onChange: (at: Date | null) => void }) {
   const booked = scheduledAt ? new Date(scheduledAt) : null
   const bookedValid = booked !== null && !Number.isNaN(booked.getTime())
@@ -1934,6 +2050,7 @@ function AdminView({
   onSaveAquariumConfig,
   onTestModeChange,
   onCatPawScheduleChange,
+  onHungryLinesChange,
   onExport,
   onHoldSession,
 }: {
@@ -1963,6 +2080,7 @@ function AdminView({
   onSaveAquariumConfig: () => void
   onTestModeChange: (enabled: boolean) => void
   onCatPawScheduleChange: (at: Date | null) => void
+  onHungryLinesChange: (next: HungryLineSettings) => void
   onExport: () => void
   /** Lets a running talking fish test count as activity for the idle timeout. */
   onHoldSession: () => void
@@ -2237,6 +2355,13 @@ function AdminView({
           <CatPawBookingForm
             scheduledAt={appSettings.cat_paw_scheduled_at ?? null}
             onChange={onCatPawScheduleChange}
+          />
+          <h2>When the fish say they are hungry</h2>
+          <HungryLinesForm
+            // Remounted when the saved settings change, so the boxes show what was saved.
+            key={JSON.stringify(appSettings.hungry_lines ?? defaultHungryLineSettings)}
+            saved={appSettings.hungry_lines ?? defaultHungryLineSettings}
+            onSave={onHungryLinesChange}
           />
         </section>
       )}

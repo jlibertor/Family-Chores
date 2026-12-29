@@ -5,20 +5,26 @@ import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import {
+  defaultHungryLineSchedule,
+  householdClock,
   hungryLineCaption,
+  hungryLineCheckMs,
   hungryLineCue,
-  hungryLineDelayMs,
-  hungryLinePace,
+  hungryLineDue,
   hungryLines,
+  hungryTier,
   hungryTiers,
   nextHungryTalker,
+  noteHungryLine,
+  parseHungryLineLog,
   presentTalkers,
+  readHungryLineSchedule,
   talkerIds,
   talkerNames,
 } from '../src/components/aquarium/hungryLines.ts'
 import { fishIds, fishNames } from '../src/components/fishtalk/fishVoices.ts'
 import { eagerTankSources, tankCue, tankCueSources, tankCues } from '../src/components/aquarium/tankSounds.ts'
-import { getTankMoodBehavior, hungryTankCries } from '../src/components/aquarium/tankMood.ts'
+import { hungryTankCries } from '../src/components/aquarium/tankMood.ts'
 
 const soundsDir = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public', 'sounds', 'fish')
 const minute = 60_000
@@ -88,38 +94,106 @@ test('the caption names who is speaking and carries the words of that take', () 
   assert.equal(hungryLineCaption('benny', 'hungry', -1), null)
 })
 
-test('only a hungry tank speaks, more often the hungrier it is, and far less often than it used to cry', () => {
-  for (const mood of ['happy', 'content', 'peckish']) assert.equal(hungryLinePace(mood), null, mood)
-  const hungry = hungryLinePace('hungry')
-  const very = hungryLinePace('very_hungry')
-  const starving = hungryLinePace('sad')
-  assert.equal(hungry.tier, 'hungry')
-  assert.equal(very.tier, 'urgent')
-  assert.equal(starving.tier, 'urgent')
-  assert.ok(hungry.minMs > very.minMs && very.minMs > starving.minMs)
-  assert.ok(hungry.maxMs > very.maxMs && very.maxMs > starving.maxMs)
-
-  // Against the crying each mood used to do: on average at least four times rarer, and never under three minutes apart.
-  for (const [mood, pace] of [['hungry', hungry], ['very_hungry', very], ['sad', starving]]) {
-    const old = getTankMoodBehavior(mood)
-    assert.ok(pace.minMs >= 3 * minute, mood)
-    assert.ok(pace.minMs > old.vocalIntervalMaxMs, `${mood}: the shortest wait is longer than the longest gap between cries was`)
-    assert.ok(pace.minMs + pace.maxMs >= 4 * (old.vocalIntervalMinMs + old.vocalIntervalMaxMs), `${mood}: four times rarer on average`)
-  }
+test('only a hungry tank speaks, and a very hungry or starving one uses the urgent lines', () => {
+  for (const mood of ['happy', 'content', 'peckish']) assert.equal(hungryTier(mood), null, mood)
+  assert.equal(hungryTier('hungry'), 'hungry')
+  assert.equal(hungryTier('very_hungry'), 'urgent')
+  assert.equal(hungryTier('sad'), 'urgent')
   assert.equal(hungryTankCries, false, 'and the crying itself is still off')
 })
 
-test('the wait is spread across the range, and the first one is sooner but never at once', () => {
-  const pace = hungryLinePace('hungry')
-  assert.equal(hungryLineDelayMs(pace, 0, false), 8 * minute)
-  assert.equal(hungryLineDelayMs(pace, 1, false), 14 * minute)
-  assert.equal(hungryLineDelayMs(pace, 0.5, false), 11 * minute)
-  assert.equal(hungryLineDelayMs(pace, 0, true), 3.2 * minute)
-  assert.equal(hungryLineDelayMs(pace, 1, true), 8 * minute)
-  // A roll outside 0..1 cannot produce a wait outside the range.
-  assert.equal(hungryLineDelayMs(pace, -3, false), 8 * minute)
-  assert.equal(hungryLineDelayMs(pace, 7, false), 14 * minute)
-  for (const mood of ['hungry', 'very_hungry', 'sad']) assert.ok(hungryLineDelayMs(hungryLinePace(mood), 0, true) >= minute, mood)
+test('the starting rule is six a day, half an hour apart, from 6 pm to 9 pm', () => {
+  assert.deepEqual(defaultHungryLineSchedule, { max: 6, from: '18:00', until: '21:00', gapMinutes: 30 })
+  // What the Worker sends is read as it is.
+  assert.deepEqual(readHungryLineSchedule({ max: 4, from: '16:30', until: '19:00', gap_minutes: 45 }), {
+    max: 4,
+    from: '16:30',
+    until: '19:00',
+    gapMinutes: 45,
+  })
+  assert.equal(readHungryLineSchedule({ max: 0, from: '18:00', until: '21:00', gap_minutes: 30 }).max, 0)
+  // An older Worker sends nothing, and anything odd falls back.
+  for (const raw of [undefined, null, 'six', {}, { from: '21:00', until: '18:00' }, { max: 2.5, gap_minutes: 0 }]) {
+    assert.deepEqual(readHungryLineSchedule(raw), defaultHungryLineSchedule, JSON.stringify(raw))
+  }
+})
+
+test('the household clock is Pacific time, whatever the screen thinks', () => {
+  // 02:30 UTC on 29 December is 6:30 pm on the 28th in the kitchen.
+  assert.deepEqual(householdClock(Date.UTC(2026, 11, 29, 2, 30)), { day: '2026-12-28', minutes: 18 * 60 + 30 })
+  // Summer time: 01:00 UTC on 2 July is 6 pm on the 1st.
+  assert.deepEqual(householdClock(Date.UTC(2026, 6, 2, 1, 0)), { day: '2026-07-01', minutes: 18 * 60 })
+  // Midnight is 0, not 24.
+  assert.deepEqual(householdClock(Date.UTC(2026, 11, 29, 8, 0)), { day: '2026-12-29', minutes: 0 })
+})
+
+/** A whole household day on the default rule, checked as often as the tank checks, with the tank hungry throughout. */
+function runDay(schedule, hungryFrom = 0, startLog = parseHungryLineLog(null)) {
+  const midnight = Date.UTC(2026, 11, 28, 8, 0) // 00:00 Pacific
+  let log = startLog
+  const said = []
+  for (let at = midnight; at < midnight + 24 * 3_600_000; at += hungryLineCheckMs) {
+    const clock = householdClock(at)
+    if (clock.minutes < hungryFrom) continue
+    if (hungryLineDue(schedule, log, clock, at)) {
+      log = noteHungryLine(log, clock, at)
+      said.push(clock.minutes)
+    }
+  }
+  return { said, log }
+}
+const asClock = (minutes) => `${Math.floor(minutes / 60)}:${String(minutes % 60).padStart(2, '0')}`
+
+test('a tank that is hungry all day speaks six times, from 6 pm, half an hour apart, and stops', () => {
+  const { said, log } = runDay(defaultHungryLineSchedule)
+  assert.deepEqual(said.map(asClock), ['18:00', '18:30', '19:00', '19:30', '20:00', '20:30'])
+  assert.equal(log.count, 6)
+  assert.equal(log.day, '2026-12-28')
+})
+
+test('a tank that turns hungry part way through the window starts then, and keeps the spacing', () => {
+  const { said } = runDay(defaultHungryLineSchedule, 19 * 60 + 47)
+  assert.deepEqual(said.map(asClock), ['19:47', '20:17', '20:47'])
+})
+
+test('the count, the spacing and the window each hold on their own', () => {
+  // Fewer allowed than fit: it stops at the allowance.
+  assert.deepEqual(runDay({ ...defaultHungryLineSchedule, max: 2 }).said.map(asClock), ['18:00', '18:30'])
+  // More allowed than fit: the window ends it.
+  assert.equal(runDay({ ...defaultHungryLineSchedule, max: 24 }).said.length, 6)
+  // A wider gap leaves room for fewer.
+  assert.deepEqual(runDay({ ...defaultHungryLineSchedule, gapMinutes: 60 }).said.map(asClock), ['18:00', '19:00', '20:00'])
+  // A different window moves everything.
+  assert.deepEqual(runDay({ max: 3, from: '07:15', until: '08:00', gapMinutes: 20 }).said.map(asClock), ['7:15', '7:35', '7:55'])
+  // Zero is off.
+  assert.deepEqual(runDay({ ...defaultHungryLineSchedule, max: 0 }).said, [])
+})
+
+test('a reload does not start the count again, and a new day does', () => {
+  const firstHalf = runDay({ ...defaultHungryLineSchedule, until: '19:30' })
+  assert.equal(firstHalf.said.length, 3)
+  // The page reloads: the log comes back from storage exactly as it was written.
+  const restored = parseHungryLineLog(JSON.stringify(firstHalf.log))
+  assert.deepEqual(restored, firstHalf.log)
+  const sevenThirty = Date.UTC(2026, 11, 29, 3, 30)
+  assert.equal(hungryLineDue(defaultHungryLineSchedule, restored, householdClock(sevenThirty), sevenThirty), true)
+  const quarterPast = Date.UTC(2026, 11, 29, 3, 15) // only 15 minutes after the 7:00 line
+  assert.equal(hungryLineDue(defaultHungryLineSchedule, restored, householdClock(quarterPast), quarterPast), false)
+
+  // A full day behind it: nothing more today, six again tomorrow.
+  const full = runDay(defaultHungryLineSchedule).log
+  const tonight = Date.UTC(2026, 11, 29, 4, 55) // 8:55 pm
+  assert.equal(hungryLineDue(defaultHungryLineSchedule, full, householdClock(tonight), tonight), false)
+  const tomorrow = Date.UTC(2026, 11, 30, 2, 0) // 6 pm the next day
+  assert.equal(hungryLineDue(defaultHungryLineSchedule, full, householdClock(tomorrow), tomorrow), true)
+  assert.deepEqual(noteHungryLine(full, householdClock(tomorrow), tomorrow), { day: '2026-12-29', count: 1, lastAt: tomorrow })
+})
+
+test('a missing or damaged log is an empty one', () => {
+  const empty = { day: '', count: 0, lastAt: null }
+  for (const raw of [null, '', 'not json', '[]', '42', '{"count":3}', 'null']) assert.deepEqual(parseHungryLineLog(raw), empty, String(raw))
+  assert.deepEqual(parseHungryLineLog('{"day":"2026-12-28","count":-2,"lastAt":"soon"}'), { day: '2026-12-28', count: 0, lastAt: null })
+  assert.ok(hungryLineCheckMs <= 30_000, 'a line lands within half a minute of coming due')
 })
 
 test('only characters that are in the tank speak', () => {

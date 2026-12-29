@@ -69,7 +69,7 @@ const hungryLineCues: TankCue[] = talkerIds.flatMap((talker) =>
   hungryTiers.map((tier) => ({
     id: hungryLineCue(talker, tier),
     label: `${talkerNames[talker]}: ${tier === 'hungry' ? 'hungry' : 'very hungry'}`,
-    when: tier === 'hungry' ? 'Hungry tank, every ten minutes or so' : 'Very hungry or starving tank, every few minutes',
+    when: tier === 'hungry' ? 'Hungry tank, in the window set in Parent setup' : 'Very hungry or starving tank, in the same window',
     files: takes(hungryLineCue(talker, tier), hungryLines[talker][tier].length),
     volume: 0.42,
     lazy: true,

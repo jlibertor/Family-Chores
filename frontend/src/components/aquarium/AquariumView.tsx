@@ -20,7 +20,23 @@ import {
   registerTankTap,
   type TankInteraction,
 } from './tankInteraction'
-import { hungryLineCaption, hungryLineCue, hungryLineDelayMs, hungryLinePace, nextHungryTalker, presentTalkers, type TalkerId } from './hungryLines'
+import {
+  householdClock,
+  hungryLineCaption,
+  hungryLineCheckMs,
+  hungryLineCue,
+  hungryLineDue,
+  hungryLineLogKey,
+  hungryTier,
+  nextHungryTalker,
+  noteHungryLine,
+  parseHungryLineLog,
+  presentTalkers,
+  readHungryLineSchedule,
+  type HungryLineLog,
+  type HungryLineSchedule,
+  type TalkerId,
+} from './hungryLines'
 import { getTankMoodBehavior, hungryTankCries, moodHasVocal, moodVocalCue } from './tankMood'
 import { alignDelayToTankSurpriseSlot, delayToNextTankSurpriseSlot, pickTankSurpriseDelay, pickTankSurpriseKind, tankSurpriseCopy, type TankSurpriseKind } from './tankSurprise'
 import {
@@ -349,6 +365,8 @@ export type AquariumData = {
   turtle?: AquariumTurtle | null
   /** The Cat Paw a parent booked for a moment (ISO instant), or null; absent on older Workers. */
   cat_paw_scheduled_at?: string | null
+  /** When the tank may say it is hungry (hungryLines.ts); absent on older Workers. */
+  hungry_lines?: { max: number; from: string; until: string; gap_minutes: number } | null
   // Only today's board rides along with the poll. Yesterday and all-time are
   // fetched when someone actually opens that panel — counting the family's
   // whole history every 30 seconds was the most expensive thing the app did.
@@ -1170,6 +1188,7 @@ export function AquariumView({
           onTestGameReady={setTestGameHandler}
           turtle={aquarium?.turtle ?? null}
           catPawScheduledAt={parseInstant(aquarium?.cat_paw_scheduled_at)}
+          hungryLines={aquarium?.hungry_lines ?? null}
           testMode={testMode}
           celebrationFeedToken={celebrationFeedToken}
           onCelebrationFeedDone={onCelebrationFeedDone}
@@ -1429,6 +1448,7 @@ function AquariumScene({
   onBottleNote,
   turtle,
   catPawScheduledAt,
+  hungryLines,
   testMode,
   celebrationFeedToken,
   onCelebrationFeedDone,
@@ -1464,6 +1484,7 @@ function AquariumScene({
   turtle: AquariumTurtle | null
   /** Epoch ms the paw should dip (the warning goes out catPawWarningMs earlier), or null. */
   catPawScheduledAt: number | null
+  hungryLines: AquariumData['hungry_lines']
   testMode: boolean
   celebrationFeedToken: number | null
   onCelebrationFeedDone: () => void
@@ -1537,8 +1558,14 @@ function AquariumScene({
   const turtleTestStartedAtRef = useRef(0)
   const turtleNodeRef = useRef<HTMLDivElement | null>(null)
   const turtleTapRef = useRef<TurtleTap | null>(null)
-  // Who spoke the last hungry line (hungryLines.ts), so the characters take turns.
+  // Who spoke the last hungry line (hungryLines.ts), so the characters take turns;
+  // when lines are allowed, from the poll; and today's count where there is no storage.
   const lastHungryTalkerRef = useRef<TalkerId | null>(null)
+  const hungryLineScheduleRef = useRef<HungryLineSchedule>(readHungryLineSchedule(hungryLines))
+  const hungryLineLogRef = useRef<HungryLineLog>(parseHungryLineLog(null))
+  useEffect(() => {
+    hungryLineScheduleRef.current = readHungryLineSchedule(hungryLines)
+  }, [hungryLines])
   const turtlePearlNodeRef = useRef<HTMLButtonElement | null>(null)
   const turtlePearlClaimedRef = useRef(false)
   // The plecostomus (pleco.ts): his own clock, kept across remounts and reloads.
@@ -1701,44 +1728,56 @@ function AquariumScene({
     return () => window.clearTimeout(timeoutId)
   }, [mood])
 
-  // A hungry tank asks for food in words (hungryLines.ts): every several
-  // minutes one of the characters that is in the tank says a short recorded
-  // line, taking turns, with the words shown while it plays. Never at night.
+  // A hungry tank asks for food in words (hungryLines.ts): inside the window
+  // set in Parent setup, at most so many times a day and so far apart, one of
+  // the characters that is in the tank says a short recorded line, taking
+  // turns, with the words shown while it plays.
   useEffect(() => {
-    const pace = hungryLinePace(mood)
-    if (!pace) return undefined
+    const tier = hungryTier(mood)
+    if (!tier) return undefined
 
-    let timeoutId = 0
     let captionTimeout = 0
-    let first = true
-    const schedule = () => {
-      const delay = hungryLineDelayMs(pace, Math.random(), first)
-      first = false
-      timeoutId = window.setTimeout(() => {
-        if (document.visibilityState === 'visible' && nightPhaseRef.current === 'day') {
-          const present = presentTalkers({
-            speciesIds: creaturesListRef.current.map((creature) => creature.species_id),
-            turtlePhase: (turtleTestRef.current ?? turtleRef.current)?.phase,
-          })
-          const talker = nextHungryTalker(present, lastHungryTalkerRef.current, Math.random())
-          if (talker) {
-            lastHungryTalkerRef.current = talker
-            const take = playTankCue(hungryLineCue(talker, pace.tier))
-            const caption = take === null ? null : hungryLineCaption(talker, pace.tier, take)
-            if (caption) {
-              // Shown only where no other notice is up, and taken down only if it is still this one.
-              setFeedNotice((current) => current || caption)
-              window.clearTimeout(captionTimeout)
-              captionTimeout = window.setTimeout(() => setFeedNotice((current) => (current === caption ? '' : current)), 6_000)
-            }
-          }
-        }
-        schedule()
-      }, delay)
+    const check = () => {
+      if (document.visibilityState !== 'visible') return
+      const now = Date.now()
+      const clock = householdClock(now)
+      let log: HungryLineLog
+      try {
+        log = parseHungryLineLog(window.localStorage.getItem(hungryLineLogKey))
+      } catch {
+        // No storage here: the count lasts only as long as the page.
+        log = hungryLineLogRef.current
+      }
+      if (!hungryLineDue(hungryLineScheduleRef.current, log, clock, now)) return
+
+      const present = presentTalkers({
+        speciesIds: creaturesListRef.current.map((creature) => creature.species_id),
+        turtlePhase: (turtleTestRef.current ?? turtleRef.current)?.phase,
+      })
+      const talker = nextHungryTalker(present, lastHungryTalkerRef.current, Math.random())
+      if (!talker) return
+      lastHungryTalkerRef.current = talker
+      const take = playTankCue(hungryLineCue(talker, tier))
+      if (take === null) return
+
+      const said = noteHungryLine(log, clock, now)
+      hungryLineLogRef.current = said
+      try {
+        window.localStorage.setItem(hungryLineLogKey, JSON.stringify(said))
+      } catch {
+        // Kept in memory above.
+      }
+      const caption = hungryLineCaption(talker, tier, take)
+      if (caption) {
+        // Shown only where no other notice is up, and taken down only if it is still this one.
+        setFeedNotice((current) => current || caption)
+        window.clearTimeout(captionTimeout)
+        captionTimeout = window.setTimeout(() => setFeedNotice((current) => (current === caption ? '' : current)), 6_000)
+      }
     }
-    schedule()
+    const intervalId = window.setInterval(check, hungryLineCheckMs)
     return () => {
-      window.clearTimeout(timeoutId)
+      window.clearInterval(intervalId)
       window.clearTimeout(captionTimeout)
     }
   }, [mood])
