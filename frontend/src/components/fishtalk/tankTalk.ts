@@ -42,7 +42,44 @@ export type TankStatus = {
   spent_cents: number
   turns: number
   day: string
+  /** When the open house in force ends (ms since 1970), or null. Until then the hours do not apply and the cap is doubled. */
+  open_house_until?: number | null
+  /** The cap in force today, in cents: doubled during an open house. */
+  cap_cents_today?: number
 }
+
+/** When an open house ends, in household (Pacific) time: "Wednesday, December 30 at 8:00 PM". */
+export function openHouseEnds(until: number): string {
+  return new Intl.DateTimeFormat('en-US', {
+    weekday: 'long',
+    month: 'long',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+    timeZone: 'America/Los_Angeles',
+  }).format(until)
+}
+
+/**
+ * Whether the fish speak before they are spoken to. Off (Jeremy, 2026-12-28):
+ * when the tank recognises someone, one of the characters swims up to the
+ * glass and waits, and says nothing unless it is spoken to. Someone the tank
+ * cannot name gets the same silent visit. Set to true and the greeting by name
+ * and the recorded hello for guests come back.
+ */
+export const tankSpeaksFirst: boolean = false
+
+/** How long the character at the glass stays after the last sign that its person is still there. */
+export const tankAttendHoldMs = 4_000
+/** How long it lingers once they have gone. */
+export const tankLeaveMs = 1_500
+/** How long a character stays up for someone the tank cannot name, each time it looks. */
+export const tankGuestHoldMs = 12_000
+/**
+ * How soon a character comes up for a guest, and how often it is told they are
+ * still there. Shorter than the hold, so it stays up while they stay.
+ */
+export const tankGuestLook = { lingerMs: 2_500, dropMs: 1_500, againMs: 8_000 }
 
 /**
  * What the tank is doing, in one word:
@@ -53,8 +90,8 @@ export type TankStatus = {
  *   closed     outside the talking hours: camera and microphone off
  *   unready    the server has no OpenAI key
  *   paused     someone tapped the mark to pause it
- *   recorded   over the day's cap: recorded hellos only, microphone closed
- *   live       watching, greeting, listening and answering
+ *   recorded   over the day's cap: microphone closed. A character still comes up to look.
+ *   live       watching, listening and answering
  */
 export type TankMode = 'revoked' | 'offline' | 'starting' | 'closed' | 'unready' | 'paused' | 'recorded' | 'live'
 
@@ -75,7 +112,7 @@ export function tankMode(input: {
   return 'live'
 }
 
-/** Whether the camera should be on in this mode. It is on only to greet or to listen. */
+/** Whether the camera should be on in this mode. It is on only to notice who is there, or to listen. */
 export const tankModeWatches = (mode: TankMode): boolean => mode === 'live' || mode === 'recorded'
 
 /** How long a tap on the mark pauses the tank. */
@@ -115,7 +152,7 @@ export function tankMarkText(mode: TankMode, status: TankStatus | null, activity
   if (activity.problem) return { text: activity.problem, alert: true }
   if (activity.needsTap) return { text: 'Tap the tank once so the fish can talk', alert: true }
   if (activity.busy) return { text: 'Talking', alert: false }
-  if (mode === 'recorded') return { text: 'Hellos only today', alert: false }
+  if (mode === 'recorded') return { text: tankSpeaksFirst ? 'Hellos only today' : 'Not listening until tomorrow', alert: false }
   if (activity.hearing) return { text: 'Listening…', alert: false }
   if (activity.person) return { text: activity.micOpen ? `Hi, ${activity.person}. Listening` : `Hi, ${activity.person}`, alert: false }
   return { text: 'Watching', alert: false }

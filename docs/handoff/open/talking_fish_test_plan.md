@@ -174,6 +174,30 @@ Jeremy asked what it would take for the tank to "run autonomously": someone who 
 
 **Not built (later stages).** The characters knowing the tank's state (hunger, who did chores today). A live speech-to-speech session. Per-child limits beyond the shared cap. Greeting clips kept between visits, so a hello by name is a paid call the first time each line is said in a sitting.
 
+### Changed the same evening: the fish do not speak first, and they move (2026-12-28)
+
+Jeremy tried it on the tablet ("working really well") and asked for three changes. Where this differs from the account above, this is how it works now.
+
+- **Nothing is said first.** No hello by name and no recorded hello. When the tank recognises someone enrolled, one of the characters that can get there (Benny, Pufferfish, the crab, the jellyfish, whichever live in the tank), picked at random and not the same one twice running, swims to the middle of the glass and waits. Speak to it and it answers; say nothing and it says nothing. It stays while the person stays and drifts off when they leave. `tankSpeaksFirst` in `fishtalk/tankTalk.ts` is the switch; set true, the greeting and the hellos come back.
+- **Who answers.** The character at the glass, for the whole visit. Naming another one ("Gus, …") switches to that one, which then is the one being talked to. This replaces "they take turns" at the tank; the lab's hands-free mode still takes turns.
+- **Guests** get the same silent visit: a character comes up to look, and stays while they stand there. The microphone stays closed for them, as before.
+- **Over the day's cap** the tank stops listening until the next day (the mark says so). A character still comes up to look.
+- **The characters move.** Whoever is talking, or being talked to, floats to the middle; the others back away. See `docs/features/TANK_CAST_AND_STAGE.md`, which also covers the thinned-out tank and the danio school.
+- **Cost.** With the greeting gone, the only paid calls are the two per sentence someone speaks: hearing it, and the spoken reply (about a cent, nearly all of it the reply).
+
+### The open house (2026-12-28)
+
+Jeremy, that evening: for the next 48 hours no time restrictions, and double the cost limits, so everyone can play with it a lot.
+
+- **What it is.** Until an open house ends, the talking hours do not apply (the tank talks at any hour) and the daily cap is doubled ($6 on the $3 setting). The lab's 200-calls-a-day limit is doubled as well. When it ends, the saved hours and cap apply again; nothing has to be undone. The settings themselves are never changed by it.
+- **The first one is built in** (`firstOpenHouseUntil` in `worker/src/tankTalk.ts`): it began with the deploy and ends at 8 pm Pacific on Wednesday 30 December 2026. After that the constant does nothing and can be deleted.
+- **A parent can end it or start another** on the Talking tank tab: *End the open house now*, or *Start a 48-hour open house*. The Worker takes 1 to 72 hours (`PUT /api/admin/tank-talk/open-house`); what a parent stores replaces the built-in one. It is kept in `app_settings` as `tank_talk_open_house`.
+- **At night the tank still looks asleep.** The fish sleep after dusk as always; the one that is spoken to wakes, comes to the middle, answers, and goes back to bed.
+
+**Checked (2026-12-28).** Unit tests on both sides. In a desktop browser with a pretend camera and microphone against a local Worker making real OpenAI calls: an enrolled face was recognised, no call was made, and Benny came to the middle and waited; a spoken sentence was heard and answered by Benny, who wobbled while the answer played and then waited again; pausing on the mark cleared the stage; an unrecognised face brought the crab up, with no call and the microphone never opened. The local Worker reported the open house (ends 2026-12-31 04:00 UTC, cap $6).
+
+**Not checked.** None of this on the kitchen tablet. The open house through a real night. Whether leaving the tank is noticed promptly on real hardware (the pretend camera never walks away).
+
 ## OpenAI as a second cloud (added 2026-12-28)
 
 Jeremy has unused OpenAI API credit and asked whether the fish could run on it, after the Cloudflare allowance ran out on the first day. The Worker now has an OpenAI path for all three paid calls (`worker/src/fishTalkOpenAi.ts`). It is dormant until an `OPENAI_API_KEY` Worker secret exists. The secret was added to production on 2026-12-28, and every call below was then run against OpenAI itself (see "Measured against OpenAI").

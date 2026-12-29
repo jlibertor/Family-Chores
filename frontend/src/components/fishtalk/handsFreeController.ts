@@ -14,6 +14,7 @@ import {
   stepAttention,
   stepGuestWatch,
   type Attention,
+  type GuestConfig,
   type GuestWatch,
   type HandsFreeConfig,
 } from './handsFree.ts'
@@ -84,6 +85,8 @@ export type HandsFreeDeps = {
 export type HandsFreeOptions = {
   /** How long it runs before stopping by itself. Null never stops: the talking tank runs all day. */
   maxMs: number | null
+  /** How soon and how often `hello` is called for someone the camera cannot name. Left out, the recorded hello's pace. */
+  guests?: GuestConfig
 }
 
 export class HandsFreeController {
@@ -180,7 +183,7 @@ export class HandsFreeController {
 
     // Someone the camera cannot name gets a recorded hello, and no listening.
     if (this.deps().hello) {
-      const watch = stepGuestWatch(this.guests, verdicts, state.person !== null, now)
+      const watch = stepGuestWatch(this.guests, verdicts, state.person !== null, now, this.options.guests)
       this.guests = watch.state
       if (watch.hello) void this.sayHello()
     }

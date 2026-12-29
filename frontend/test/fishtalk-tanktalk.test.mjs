@@ -14,6 +14,11 @@ import {
   tankMode,
   tankModeWatches,
   tankPauseMs,
+  openHouseEnds,
+  tankAttendHoldMs,
+  tankGuestHoldMs,
+  tankGuestLook,
+  tankSpeaksFirst,
 } from '../src/components/fishtalk/tankTalk.ts'
 
 const settings = { from: '07:00', until: '21:00', cap_cents: 300 }
@@ -70,7 +75,8 @@ test('the mark says what the tank is doing in a few words', () => {
   assert.equal(text('live', { person: 'Max', micOpen: true }), 'Hi, Max. Listening')
   assert.equal(text('live', { person: 'Max', micOpen: true, hearing: true }), 'Listening…')
   assert.equal(text('live', { person: 'Max', micOpen: true, busy: true }), 'Talking')
-  assert.equal(text('recorded'), 'Hellos only today')
+  // Over the day's cap the tank stops listening. Nothing is said first, so there are no hellos to promise.
+  assert.equal(text('recorded'), 'Not listening until tomorrow')
   assert.equal(text('closed'), 'Asleep until 7 AM')
   assert.equal(text('closed', {}, { ...open, settings: { ...settings, from: '15:30' } }), 'Asleep until 3:30 PM')
   assert.equal(text('paused'), 'Paused. Tap to wake')
@@ -169,4 +175,19 @@ test('guests are greeted at most once every ten minutes, whoever they are', () =
   // Eleven minutes after the first hello: a hello again, after the usual wait.
   const later = watchFor(30_000, [face(null)], { start: { ...first.state, since: null }, from: 11 * 60_000 })
   assert.deepEqual(later.hellos, [defaultGuestConfig.lingerMs])
+})
+
+test('the fish do not speak first, and a character stays up for a guest for as long as they stand there', () => {
+  assert.equal(tankSpeaksFirst, false)
+  // The guest look is repeated sooner than the character's stay runs out, so it never drops away mid-visit.
+  assert.ok(tankGuestLook.againMs < tankGuestHoldMs)
+  assert.ok(tankGuestLook.lingerMs >= 1_000, 'someone walking past is not a visitor')
+  // The character at the glass is told once a second that its person is still there.
+  assert.ok(tankAttendHoldMs >= 3_000)
+})
+
+test('the end of an open house is given in household time', () => {
+  // 04:00 UTC on the 31st is 8 pm Pacific on the 30th.
+  assert.equal(openHouseEnds(Date.UTC(2026, 11, 31, 4, 0)), 'Wednesday, December 30 at 8:00 PM')
+  assert.equal(openHouseEnds(Date.UTC(2027, 6, 4, 19, 30)), 'Sunday, July 4 at 12:30 PM')
 })

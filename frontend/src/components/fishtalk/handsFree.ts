@@ -321,6 +321,28 @@ export function whoAnswers(heard: string, lastSpoke: FishId | null): FishId {
   return addressedFish(heard) ?? nextFish(lastSpoke)
 }
 
+/**
+ * Who answers at the tank, where the fish never speak first (Jeremy,
+ * 2026-12-28). A character comes up to the glass when someone is recognised,
+ * and that one answers. Saying another character's name switches to that one,
+ * which is then the one being talked to. With nobody at the glass (no
+ * character of the six lives in this tank), they take turns as in the lab.
+ */
+export function whoAnswersAtTank(heard: string, attending: FishId | null, lastSpoke: FishId | null): FishId {
+  return addressedFish(heard) ?? attending ?? nextFish(lastSpoke)
+}
+
+/**
+ * Which character comes up to the glass: one of those that can get there,
+ * picked by `roll` (a random number from 0 up to 1), and not the one that came
+ * last time when there is a choice.
+ */
+export function pickAttendant(movers: readonly FishId[], last: FishId | null, roll: number): FishId | null {
+  const choices = movers.length > 1 ? movers.filter((fish) => fish !== last) : movers
+  if (choices.length === 0) return null
+  return choices[Math.min(choices.length - 1, Math.floor(Math.min(Math.max(roll, 0), 1) * choices.length))]
+}
+
 /** The label the conversation keeps group talk under, apart from anyone's own memory. */
 export const everyone = '(everyone)'
 

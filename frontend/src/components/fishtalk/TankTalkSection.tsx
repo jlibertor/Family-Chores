@@ -8,7 +8,7 @@ import { useCallback, useEffect, useState } from 'react'
 
 import { householdClock } from '../aquarium/hungryLines.ts'
 import { errorText, type LabShared } from './labShared'
-import { clockLabel, parseKidLog, readTankDevice, tankDeviceKey, tankKidLogKey, type KidLog, type TankDevice } from './tankTalk.ts'
+import { clockLabel, openHouseEnds, parseKidLog, readTankDevice, tankDeviceKey, tankKidLogKey, type KidLog, type TankDevice } from './tankTalk.ts'
 
 type Overview = {
   settings: { from: string; until: string; cap_cents: number }
@@ -16,7 +16,12 @@ type Overview = {
   today: { day: string; spent_cents: number; turns: number }
   openai: boolean
   limits: { maxDevices: number; maxCapCents: number }
+  /** An open house: until `until` the hours do not apply and `cap_cents` (double the usual) is the day's cap. */
+  open_house?: { until: number | null; cap_cents: number; max_hours: number }
 }
+
+/** How long an open house started here lasts. */
+const openHouseHours = 48
 
 const dollars = (cents: number) => `$${(cents / 100).toFixed(2)}`
 
@@ -121,6 +126,19 @@ export function TankTalkSection({ lab, apiBaseUrl, pin }: { lab: LabShared; apiB
       setNotice('Saved. An open tank picks it up within a minute.')
     })
 
+  const openHouseUntil = overview?.open_house?.until ?? null
+  const capToday = overview?.open_house?.cap_cents ?? settings?.cap_cents ?? 0
+
+  const setOpenHouse = (hours: number) =>
+    run(async () => {
+      setOverview(await call('/open-house', { method: 'PUT', body: JSON.stringify({ hours }) }))
+      setNotice(
+        hours > 0
+          ? `Open house: for ${hours} hours the tank talks at any hour and the daily cap is doubled. An open tank picks it up within a minute.`
+          : 'The open house is over. The hours and the cap below apply again.',
+      )
+    })
+
   // A device this browser still holds a key for, but the server no longer lists: switched off from elsewhere.
   const orphaned = local !== null && overview !== null && !overview.devices.some((device) => device.id === local.id)
   const enrolled = lab.recognition.profiles.length
@@ -133,12 +151,14 @@ export function TankTalkSection({ lab, apiBaseUrl, pin }: { lab: LabShared; apiB
       <section className="panel">
         <h2>The talking tank</h2>
         <p className="ft-muted">
-          On a tablet where this is switched on, the tank itself watches for the people enrolled on that tablet, says hello by
-          name and answers what they say, with no PIN and no button. Anyone it does not recognise gets a recorded hello, and is
-          not listened to. A small mark in the corner of the tank says what it is doing; tapping the mark pauses it for an hour.
+          On a tablet where this is switched on, the tank itself watches for the people enrolled on that tablet, with no PIN
+          and no button. When it recognises one of them a character swims up to the glass and waits. It never speaks first:
+          talk to it and it answers, say nothing and it says nothing. Anyone it does not recognise gets the same silent visit,
+          and is not listened to. A small mark in the corner of the tank says what it is doing; tapping the mark pauses it for
+          an hour.
         </p>
         {overview && !overview.openai && (
-          <p className="ft-error">The chores server has no OpenAI key, so the tank cannot talk. Recorded hellos would still play.</p>
+          <p className="ft-error">The chores server has no OpenAI key, so the tank cannot talk.</p>
         )}
         {enrolled === 0 && <p className="ft-error">Nobody is enrolled on this tablet yet, so everyone would be a guest. Enroll faces on the Recognition tab first.</p>}
 
@@ -176,8 +196,8 @@ export function TankTalkSection({ lab, apiBaseUrl, pin }: { lab: LabShared; apiB
           <>
             <p className="ft-muted">
               Now: {clockLabel(overview.settings.from)} to {clockLabel(overview.settings.until)}, up to {dollars(overview.settings.cap_cents)} a day.
-              Outside the hours the camera and microphone are off. Past the cap the tank says recorded hellos only until the next
-              day. A spoken reply costs about a cent. Times are household (Pacific) time.
+              Outside the hours the camera and microphone are off. Past the cap the tank stops listening until the next day; a
+              character still comes up to look. A spoken reply costs about a cent. Times are household (Pacific) time.
             </p>
             <div className="ft-row">
               <label>
@@ -197,8 +217,25 @@ export function TankTalkSection({ lab, apiBaseUrl, pin }: { lab: LabShared; apiB
               </button>
             </div>
             {draft && !draftOk && <p className="ft-error">The hours must end later than they start, and the cap must be from $0 to {dollars(overview.limits.maxCapCents)}.</p>}
+            {openHouseUntil !== null ? (
+              <p className="ft-note">
+                <strong>Open house until {openHouseEnds(openHouseUntil)}.</strong> Until then the tank talks at any hour, and the most it can spend
+                in a day is {dollars(capToday)} instead of {dollars(overview.settings.cap_cents)}. After that the hours and the cap above apply
+                again by themselves.{' '}
+                <button type="button" className="ft-small" disabled={busy} onClick={() => void setOpenHouse(0)}>
+                  End the open house now
+                </button>
+              </p>
+            ) : (
+              <p className="ft-muted">
+                <button type="button" className="ft-small" disabled={busy} onClick={() => void setOpenHouse(openHouseHours)}>
+                  Start a {openHouseHours}-hour open house
+                </button>{' '}
+                For two days the tank talks at any hour and the daily cap is doubled. Then both go back by themselves.
+              </p>
+            )}
             <p>
-              Today ({overview.today.day}): {dollars(overview.today.spent_cents)} of {dollars(overview.settings.cap_cents)} spent, {overview.today.turns}{' '}
+              Today ({overview.today.day}): {dollars(overview.today.spent_cents)} of {dollars(capToday)} spent, {overview.today.turns}{' '}
               spoken {overview.today.turns === 1 ? 'reply' : 'replies'}.{' '}
               <button type="button" className="ft-small" disabled={busy} onClick={() => void load()}>
                 Refresh

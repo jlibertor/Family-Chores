@@ -4,19 +4,25 @@
 // face library with it.
 //
 // It is the lab's hands-free mode with the lab taken away: the same camera
-// loop, the same turn-taking and the same voices, but running all day inside
-// the hours the Worker allows, asking the Worker through this tablet's key,
-// and showing only a small mark and the words being said.
+// loop and the same voices, but running all day inside the hours the Worker
+// allows, asking the Worker through this tablet's key, and showing only a
+// small mark and the words being said.
+//
+// The fish never speak first (tankTalk.ts, `tankSpeaksFirst`). When someone
+// is recognised one of the characters swims up to the glass and waits
+// (aquarium/tankStage.ts); speak to it and it answers; say nothing and it
+// says nothing.
 // (docs/handoff/open/talking_fish_test_plan.md, "The talking tank")
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
-import { householdClock, nextHungryTalker, presentTalkers, type TalkerId } from '../aquarium/hungryLines.ts'
+import { householdClock, movingTalkers, nextHungryTalker, presentTalkers, type TalkerId } from '../aquarium/hungryLines.ts'
 import { helloCaption, helloCue } from '../aquarium/tankHellos.ts'
 import { playTankCue } from '../aquarium/tankSounds.ts'
+import { stageRestMs, tankStage } from '../aquarium/tankStage.ts'
 import { rememberInTank, rememberedByTank, type Memory } from './conversation.ts'
 import { fishNames, sanitizeVoiceSettings, type FishId, type VoiceSettings } from './fishVoices.ts'
-import { everyone, greetingFor, whoAnswers } from './handsFree.ts'
+import { everyone, greetingFor, pickAttendant, whoAnswersAtTank } from './handsFree.ts'
 import { HandsFreeController, idleView, type HandsFreeView, type TurnOutcome } from './handsFreeController'
 import type { HeardUtterance } from './handsFreeMic'
 import { LabError } from './labApi'
@@ -27,11 +33,16 @@ import { createTankApi } from './tankApi'
 import {
   addKidLogEntry,
   parseKidLog,
+  tankAttendHoldMs,
+  tankGuestHoldMs,
+  tankGuestLook,
   tankKidLogKey,
+  tankLeaveMs,
   tankMarkText,
   tankMode,
   tankModeWatches,
   tankPauseMs,
+  tankSpeaksFirst,
   type TankDevice,
   type TankStatus,
 } from './tankTalk.ts'
@@ -98,6 +109,34 @@ export default function TalkingTank({
   const greetingCountRef = useRef(0)
   const captionTimerRef = useRef(0)
   const abortRef = useRef<AbortController | null>(null)
+  /** The character up at the glass, being talked to. */
+  const attendantRef = useRef<FishId | null>(null)
+  const lastAttendantRef = useRef<FishId | null>(null)
+  const speciesRef = useRef(speciesIds)
+  useEffect(() => {
+    speciesRef.current = speciesIds
+  }, [speciesIds])
+
+  /**
+   * A character comes up to the glass and waits, saying nothing; or the one
+   * already there stays a while longer. Which one is random, from those that
+   * live in this tank and can swim or walk there.
+   */
+  const attend = useCallback((holdMs: number) => {
+    const there = tankStage.current()
+    const mine = attendantRef.current
+    if (mine && there?.talker === mine) {
+      tankStage.hold(holdMs)
+      return
+    }
+    // Somebody is in the middle of saying something (a hungry line): let them finish.
+    if (there && Date.now() < there.speakingUntil) return
+    const who = pickAttendant(movingTalkers(speciesRef.current), lastAttendantRef.current, Math.random())
+    if (!who) return
+    attendantRef.current = who
+    lastAttendantRef.current = who
+    tankStage.take(who, { speakMs: 0, holdMs })
+  }, [])
 
   const say = useCallback((text: string, holdMs = 6_000) => {
     setCaption(text)
@@ -141,46 +180,71 @@ export default function TalkingTank({
     [refresh],
   )
 
-  /** Benny's hello to someone enrolled, by name. A paid call the first time each line is said; replayed after that. */
+  /**
+   * Benny's hello to someone enrolled, by name. Only where the fish speak
+   * first (`tankSpeaksFirst`), which they do not: the hands-free engine is
+   * told not to greet. A paid call the first time each line is said.
+   */
   const greet = useCallback(
     async (name: string) => {
+      if (!tankSpeaksFirst) return
       const abort = new AbortController()
       abortRef.current = abort
       const text = greetingFor(name, new Date().getHours(), greetingCountRef.current)
       greetingCountRef.current += 1
       lastSpokeRef.current = 'benny'
+      attendantRef.current = 'benny'
+      tankStage.take('benny')
       say(`${fishNames.benny}: “${text}”`)
       try {
         await player.speak(text, voices.benny, { signal: abort.signal, stream: true })
       } catch (error) {
         closedMeanwhile(error)
+      } finally {
+        tankStage.rest()
       }
     },
     [closedMeanwhile, player, say, voices],
   )
 
-  /** A recorded hello for someone the camera cannot name. Nothing is listened to and nothing is sent. */
+  /**
+   * Someone the camera cannot name has stopped at the tank. A character comes
+   * up to look at them and says nothing; nothing is listened to and nothing is
+   * sent. (Where the fish speak first, it is a recorded hello instead.)
+   */
   const hello = useCallback(async () => {
+    if (!tankSpeaksFirst) {
+      attend(tankGuestHoldMs)
+      return
+    }
     const talker = nextHungryTalker(presentTalkers({ speciesIds, turtlePhase }), lastHelloRef.current, Math.random())
     if (!talker) return
     lastHelloRef.current = talker
     const take = playTankCue(helloCue(talker))
     const words = take === null ? null : helloCaption(talker, take)
     if (words) say(words)
+    if (take !== null) tankStage.take(talker, { speakMs: helloHoldMs - 1_500, holdMs: 2_500 })
     await new Promise((resolve) => window.setTimeout(resolve, helloHoldMs))
-  }, [say, speciesIds, turtlePhase])
+  }, [attend, say, speciesIds, turtlePhase])
 
   /** One sentence heard from someone enrolled: to words, to whoever's turn it is, and out loud. */
   const turn = useCallback(
     async (utterance: HeardUtterance, context: { speaker: string | null; company: boolean }): Promise<TurnOutcome> => {
       const abort = new AbortController()
       abortRef.current = abort
+      let answering: FishId | null = null
       try {
         const heard = (await api.transcribe(encodeWav(utterance.samples, speechSampleRate), abort.signal)).text
         // A cough or a clatter can reach here. Fewer than two words is not a question.
         if (!heard || spokenWords(heard).length < 2) return 'no_words'
 
-        const fish = whoAnswers(heard, lastSpokeRef.current)
+        // The one at the glass answers, unless another is asked for by name;
+        // that one then comes to the middle and is the one being talked to.
+        const fish = whoAnswersAtTank(heard, attendantRef.current, lastSpokeRef.current)
+        answering = fish
+        attendantRef.current = fish
+        lastAttendantRef.current = fish
+        tankStage.take(fish, { speakMs: 0, holdMs: 20_000 })
         const settings = voices[fish]
         // In company nobody is presumed to have spoken, and nothing personal is used or kept.
         const thread = context.company ? everyone : context.speaker
@@ -206,6 +270,8 @@ export default function TalkingTank({
             signal: abort.signal,
             onStart: () => {
               started = true
+              // The voice has begun: it wobbles as it talks, until `rest` below.
+              tankStage.take(fish)
             },
             onText: (soFar) => say(`${fishNames[fish]}: “${soFar}”`, 12_000),
           },
@@ -236,6 +302,10 @@ export default function TalkingTank({
       } catch (error) {
         closedMeanwhile(error)
         return 'failed'
+      } finally {
+        // Said, or not: it stops talking and stays to listen. Whether it then
+        // stays on is up to whoever is still standing there.
+        if (answering && tankStage.current()?.talker === answering) tankStage.rest(stageRestMs)
       }
     },
     [api, closedMeanwhile, participants, player, say, voices],
@@ -247,24 +317,41 @@ export default function TalkingTank({
     latest.current = { greet, hello, turn, mayListen }
   })
 
-  const [controller] = useState(
-    () =>
-      new HandsFreeController(
-        () => ({
-          audio: () => player.audio(),
-          greet: (name) => latest.current.greet(name),
-          turn: (utterance, context) => latest.current.turn(utterance, context),
-          hello: () => latest.current.hello(),
-          mayListen: () => latest.current.mayListen,
-          onView: setView,
-          onMic: () => {},
-          onStopped: () => {},
-        }),
-        { maxMs: null },
-      ),
-  )
+  const [controller] = useState(() => {
+    const engine = new HandsFreeController(
+      () => ({
+        audio: () => player.audio(),
+        greet: (name) => latest.current.greet(name),
+        turn: (utterance, context) => latest.current.turn(utterance, context),
+        hello: () => latest.current.hello(),
+        mayListen: () => latest.current.mayListen,
+        onView: setView,
+        onMic: () => {},
+        onStopped: () => {},
+      }),
+      tankSpeaksFirst ? { maxMs: null } : { maxMs: null, guests: tankGuestLook },
+    )
+    engine.setGreeting(tankSpeaksFirst)
+    return engine
+  })
 
   useEffect(() => onFrame((report) => controller.frame(report)), [onFrame, controller])
+
+  // Someone enrolled is at the tank: a character comes up and stays for as
+  // long as they do. It says nothing; what they say to it, it answers.
+  const personHere = watching && view.person !== null
+  useEffect(() => {
+    if (!personHere || tankSpeaksFirst) return undefined
+    attend(tankAttendHoldMs)
+    const keep = window.setInterval(() => attend(tankAttendHoldMs), 1_000)
+    return () => {
+      window.clearInterval(keep)
+      // They have gone: it drifts off, unless it is in the middle of a sentence.
+      const there = tankStage.current()
+      if (there && there.talker === attendantRef.current && Date.now() >= there.speakingUntil) tankStage.rest(tankLeaveMs)
+      attendantRef.current = null
+    }
+  }, [attend, personHere])
 
   // The camera runs only while the tank may greet or listen. Outside the hours, paused or switched off, it is let go.
   useEffect(() => {
@@ -286,6 +373,8 @@ export default function TalkingTank({
       controller.stop()
       abortRef.current?.abort()
       player.stop()
+      tankStage.leave()
+      attendantRef.current = null
       // After this frame's work: the camera may be mid-analysis.
       window.setTimeout(() => stopCamera(), 0)
     }

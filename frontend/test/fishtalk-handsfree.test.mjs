@@ -12,7 +12,9 @@ import {
   judgeFaces,
   judgeUtterance,
   stepAttention,
+  pickAttendant,
   whoAnswers,
+  whoAnswersAtTank,
 } from '../src/components/fishtalk/handsFree.ts'
 import { defaultThresholds } from '../src/components/fishtalk/recognition.ts'
 import { UtteranceCollector, defaultVadConfig, initialVad, levelSwing, speechThreshold, stepVad } from '../src/components/fishtalk/vad.ts'
@@ -414,4 +416,34 @@ test('an utterance cut off for length reports that it ended just now', () => {
   const { heard } = collect([[room, 500], ['speech', defaultVadConfig.maxMs + 2000]])
   assert.equal(heard[0].endedMsAgo, 0)
   assert.ok(heard[0].samples.length / rate <= defaultVadConfig.maxMs / 1000 + 0.5)
+})
+
+test('at the tank the character at the glass answers, until another is named', () => {
+  // Nobody named: the one that came up answers, whoever spoke last.
+  assert.equal(whoAnswersAtTank('What time is it?', 'pufferfish', null), 'pufferfish')
+  assert.equal(whoAnswersAtTank('And then?', 'pufferfish', 'pufferfish'), 'pufferfish')
+  assert.equal(whoAnswersAtTank('Really?', 'jellyfish', 'benny'), 'jellyfish')
+  // A name switches, even to a character that cannot come to the glass.
+  assert.equal(whoAnswersAtTank('Benny, what time is it?', 'pufferfish', 'pufferfish'), 'benny')
+  assert.equal(whoAnswersAtTank('What do you think, Gus?', 'crab', 'crab'), 'gus')
+  // A tank with none of the characters in it: they take turns, as in the lab.
+  assert.equal(whoAnswersAtTank('What time is it?', null, null), 'benny')
+  assert.equal(whoAnswersAtTank('What time is it?', null, 'benny'), 'pufferfish')
+})
+
+test('who comes up to the glass is random, and not the same one twice running', () => {
+  const movers = ['benny', 'pufferfish', 'crab', 'jellyfish']
+  assert.equal(pickAttendant(movers, null, 0), 'benny')
+  assert.equal(pickAttendant(movers, null, 0.999), 'jellyfish')
+  assert.equal(pickAttendant(movers, null, 1), 'jellyfish')
+  // Benny came last time: the roll is over the other three.
+  assert.equal(pickAttendant(movers, 'benny', 0), 'pufferfish')
+  assert.equal(pickAttendant(movers, 'benny', 0.5), 'crab')
+  assert.equal(pickAttendant(movers, 'benny', 0.99), 'jellyfish')
+  const seen = new Set()
+  for (let roll = 0; roll < 1; roll += 0.05) seen.add(pickAttendant(movers, 'crab', roll))
+  assert.deepEqual([...seen].sort(), ['benny', 'jellyfish', 'pufferfish'])
+  // One character in the tank comes every time; none, and nobody comes.
+  assert.equal(pickAttendant(['crab'], 'crab', 0.4), 'crab')
+  assert.equal(pickAttendant([], null, 0.4), null)
 })

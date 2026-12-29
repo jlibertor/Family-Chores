@@ -71,7 +71,7 @@ npm run deploy:frontend   # wrangler pages deploy dist only (no build)
 ## Secrets and configuration
 
 - The Worker fails closed: without `PARENT_PIN`, every `/api/admin/*` route returns 401. All admin routes require the `X-Parent-Pin` header.
-- One exception to "no per-device sessions": the talking tank. A parent switches it on for a tablet behind the PIN; that tablet then holds a key (`X-Tank-Key`) good only for `/api/tank-talk/`, inside set hours and a daily spending cap. Do not widen what that key can reach.
+- One exception to "no per-device sessions": the talking tank. A parent switches it on for a tablet behind the PIN; that tablet then holds a key (`X-Tank-Key`) good only for `/api/tank-talk/`, inside set hours and a daily spending cap (an "open house", started by a parent for up to 72 hours, lifts the hours and doubles the cap until it ends). Do not widen what that key can reach.
 - Local secrets live in `worker/.dev.vars` (git-ignored). Production secrets are Cloudflare Worker secrets (`PARENT_PIN`, Twilio credentials, and optionally `OPENAI_API_KEY` for the talking fish lab). Never read, print or commit these, and do not read `.wrangler/`.
 - `deploy-prod.mjs` deploys with `--keep-vars` because `TWILIO_ACCOUNT_SID` is managed in the Cloudflare dashboard.
 - The frontend uses relative `/api` paths locally and `VITE_API_BASE_URL` in production builds.
@@ -79,7 +79,7 @@ npm run deploy:frontend   # wrangler pages deploy dist only (no build)
 ## Documentation
 
 - `docs/architecture/ARCHITECTURE.md`, `DATA_MODEL.md`: system shape and schema.
-- `docs/features/`: one doc per feature. Start with `AQUARIUM_MOOD.md` (chore to mood math), `TANK_EVENTS.md` (canonical backlog of tank events, with `TANK_EVENTS_DESIGN_*.md` design sheets), `EGG_HATCH_WINDOW.md`, `EVENING_EDITION.md`, `TANK_SOUNDS.md`, `STORY_ENGINE.md`, `D1_READ_BUDGET.md`.
+- `docs/features/`: one doc per feature. Start with `AQUARIUM_MOOD.md` (chore to mood math), `TANK_EVENTS.md` (canonical backlog of tank events, with `TANK_EVENTS_DESIGN_*.md` design sheets), `EGG_HATCH_WINDOW.md`, `EVENING_EDITION.md`, `TANK_SOUNDS.md`, `TANK_CAST_AND_STAGE.md` (which fish are in view, the danio school, and the talking character coming to the middle), `STORY_ENGINE.md`, `D1_READ_BUDGET.md`.
 - `docs/operations/`: `SETUP.md`, `TESTING.md`, `DEPLOYMENT.md`.
 - `docs/handoff/open/` and `completed/`: implementation handoffs; move a file from `open` to `completed` when accepted, never duplicate. `open/talking_fish_test_plan.md` is the plan, tablet protocol and test notes for the talking fish lab and the talking tank.
 - `docs/history/` and the older copies directly under `docs/` are historical, not the current product contract.
